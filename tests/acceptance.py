@@ -95,8 +95,8 @@ class SocksFixture(socketserver.ThreadingTCPServer):
             except (KeyError, ValueError, struct.error):
                 continue
             start = 10 if ":" not in host else 22
-            if host in (V4, V6) and port == 43911:
-                self.events.append(("udp", host))
+            if host in (V4, V6) and port in (443, 43911):
+                self.events.append(("udp", host, port))
                 self.udp.sendto(packet[:start] + b"echo:" + packet[start:], source)
 
 
@@ -209,7 +209,7 @@ elif sys.argv[1] == "udp":
     family = socket.AF_INET6 if ":" in sys.argv[2] else socket.AF_INET
     with socket.socket(family, socket.SOCK_DGRAM) as client:
         client.settimeout(4)
-        client.connect((sys.argv[2], 43911))
+        client.connect((sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 43911))
         client.send(b"yapt-udp")
         print(client.recv(1024).decode())
 elif sys.argv[1] == "hold":
@@ -301,8 +301,12 @@ def exercise(directory, engine):
                 raise
             require(output.stdout.strip() == V4, "DNS failed")
             require(("doh", "nonce.acceptance.test") in fixture.events, "DNS did not go through the SOCKS-controlled DoH endpoint")
-            require(all((proto, address) in fixture.events for proto in ("tcp", "udp") for address in (V4, V6)),
-                    "Fixture did not observe both IP families and protocols")
+            for destination in (V4, V6):
+                output = run(str(launcher), "udp", destination, "443", capture_output=True)
+                require(output.stdout.strip() == "echo:yapt-udp", f"Low-port UDP echo failed for {destination}")
+            require(all(("tcp", address) in fixture.events and
+                        all(("udp", address, port) in fixture.events for port in (443, 43911))
+                        for address in (V4, V6)), "Fixture did not observe both IP families and protocols")
             run(str(launcher), "unix")
             with host_traps() as (tcp, udp):
                 with subprocess.Popen([str(launcher), "hold"], text=True, stdin=subprocess.PIPE,
