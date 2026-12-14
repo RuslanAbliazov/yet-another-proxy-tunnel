@@ -1,0 +1,24 @@
+[Unit]
+Description=Yet Another Proxy Tunnel SOCKS5 relay
+Requires=yapt-network.service
+BindsTo=yapt-network.service
+After=yapt-network.service
+PartOf=yapt-network.service
+
+[Service]
+Type=simple
+User=yapt-relay
+Group=yapt-relay
+ExecStart=/usr/local/lib/yapt/sing-box run -c /run/yapt/sing-box.json
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

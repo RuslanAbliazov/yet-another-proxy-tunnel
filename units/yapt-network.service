@@ -1,0 +1,13 @@
+[Unit]
+Description=Yet Another Proxy Tunnel network boundary
+After=network.target
+Before=yapt-relay.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=yapt
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/yapt/yapt.py _network_up
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/yapt/yapt.py _network_down

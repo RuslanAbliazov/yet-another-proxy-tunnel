@@ -1,0 +1,29 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nftables iproute2 libseccomp2 openssl shellcheck
+          sudo modprobe nft_tproxy
+      - name: Static and unit tests
+        run: |
+          shellcheck enable.sh disable.sh check.sh
+          PYTHONPATH=src /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Network acceptance tests
+        run: /usr/bin/python3 -B tests/acceptance.py --disposable-host
+      - name: Network logs on failure
+        if: failure()
+        run: sudo journalctl -u yapt-network.service -u yapt-relay.service --no-pager -n 150
