@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if (( EUID == 0 )); then
     printf '%s\n' 'Запусти ./enable.sh как обычный пользователь. Скрипт сам вызовет sudo.' >&2
     exit 1
