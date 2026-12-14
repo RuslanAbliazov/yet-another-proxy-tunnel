@@ -190,6 +190,10 @@ def root_install(args):
         atomic_write(CONFIG / "dns-ca.pem", Path(args.dns_ca).read_bytes(), 0o644)
     atomic_write(CONFIG / "settings.json", json.dumps(settings.encode(), indent=2) + "\n", 0o644)
     atomic_write(CONFIG / "resolv.conf", f"nameserver {STUB}\noptions timeout:2 attempts:2\n", 0o644)
+    nss = Path("/etc/nsswitch.conf").read_text().splitlines()
+    nss = [line for line in nss if not re.match(r"^\s*hosts\s*:", line)]
+    nss.append("hosts: files dns")
+    atomic_write(CONFIG / "nsswitch.conf", "\n".join(nss) + "\n", 0o644)
     try:
         pwd.getpwnam(RELAY_USER)
     except KeyError:
@@ -270,7 +274,8 @@ def worker(args):
     user = invoking_user()
     # This runs only after unshare has made mounts private and installed a private /proc.
     mount = "/usr/bin/mount"
-    command(mount, "--bind", str(CONFIG / "resolv.conf"), "/etc/resolv.conf")
+    for name in ("resolv.conf", "nsswitch.conf"):
+        command(mount, "--bind", str(CONFIG / name), f"/etc/{name}")
     launcher_dir = Path(user.pw_dir) / ".local/bin"
     if launcher_dir.is_dir():
         command(mount, "--bind", str(launcher_dir), str(launcher_dir))

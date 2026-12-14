@@ -143,8 +143,13 @@ class Handler(socketserver.BaseRequestHandler):
                 + str(len(PAYLOAD)).encode() + b"\r\n\r\n" + PAYLOAD
             )
         elif action == 1 and host == DNS and port == 443:
+            self.server.events.append(("doh-connect", host))
             sock.sendall(reply)
-            self.doh(sock)
+            try:
+                self.doh(sock)
+            except (OSError, EOFError) as err:
+                self.server.events.append(("doh-error", str(err)))
+                raise
         else:
             sock.sendall(b"\x05\x02" + reply[2:])
 
@@ -258,6 +263,7 @@ def fixture_context(directory):
         "-keyout", str(key), "-out", str(cert), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
+    tls.set_alpn_protocols(["http/1.1"])
     return SocksFixture(tls), cert
 
 
@@ -286,7 +292,13 @@ def exercise(directory, engine):
             for destination in (V4, V6):
                 output = run(str(launcher), "udp", destination, capture_output=True)
                 require(output.stdout.strip() == "echo:yapt-udp", f"UDP echo failed for {destination}")
-            output = run(str(launcher), "dns", "nonce.acceptance.test", capture_output=True)
+            try:
+                output = run(str(launcher), "dns", "nonce.acceptance.test", capture_output=True)
+            except AssertionError:
+                print(f"SOCKS fixture events before DNS failure: {fixture.events}", flush=True)
+                run("yapt", "run", "--", "/usr/bin/cat", "/etc/resolv.conf", "/etc/nsswitch.conf", check=False)
+                run("sudo", "-n", "/usr/sbin/nft", "list", "table", "inet", "yapt_guard", check=False)
+                raise
             require(output.stdout.strip() == V4, "DNS failed")
             require(("doh", "nonce.acceptance.test") in fixture.events, "DNS did not go through the SOCKS-controlled DoH endpoint")
             require(all((proto, address) in fixture.events for proto in ("tcp", "udp") for address in (V4, V6)),
