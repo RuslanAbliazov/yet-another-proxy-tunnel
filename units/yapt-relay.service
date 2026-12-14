@@ -6,10 +6,11 @@ After=yapt-network.service
 PartOf=yapt-network.service
 
 [Service]
-Type=simple
+Type=exec
 User=yapt-relay
 Group=yapt-relay
 ExecStart=/usr/local/lib/yapt/sing-box run -c /run/yapt/sing-box.json
+ExecStartPost=/usr/bin/python3 -I /usr/local/lib/yapt/yapt.py _relay_ready
 Restart=on-failure
 RestartSec=2s
 NoNewPrivileges=yes

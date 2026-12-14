@@ -22,7 +22,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from network import (  # noqa: E402
-    CONFIG, ENGINE, NS, RULESET, RUNTIME, STUB,
+    CONFIG, ENGINE, HOST4, HOST6, NS, PORT, RULESET, RUNTIME, STUB,
     Endpoint, Error, Settings, command, configure_network, delete_owned, probe, render_engine,
 )
 
@@ -322,6 +322,18 @@ def enter(args):
     ])
 
 
+def relay_ready():
+    expected = {(proto, address) for proto in ("tcp", "udp")
+                for address in (f"{HOST4}:{PORT}", f"[{HOST6}]:{PORT}")}
+    for _ in range(50):
+        rows = command("/usr/bin/ss", "-H", "-lntu", capture=True).stdout.splitlines()
+        bound = {(fields[0], fields[4]) for fields in (line.split() for line in rows) if len(fields) >= 5}
+        if expected <= bound:
+            return
+        time.sleep(0.1)
+    raise Error("sing-box не открыл ожидаемые TCP- и UDP-сокеты IPv4 и IPv6.")
+
+
 def check_status():
     settings = Settings.load()
     print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'заблокирован, кроме DNS через DoH'}")
@@ -332,13 +344,15 @@ def check_status():
 
 
 def main(argv):
-    if argv and argv[0] in {"_enter", "_worker", "_network_up", "_network_down"}:
+    if argv and argv[0] in {"_enter", "_worker", "_network_up", "_network_down", "_relay_ready"}:
         if argv[0] == "_enter":
             enter(argv[1:])
         elif argv[0] == "_worker":
             worker(argv[1:])
         elif argv[0] == "_network_up":
             root_up()
+        elif argv[0] == "_relay_ready":
+            relay_ready()
         else:
             require_root()
             delete_owned()

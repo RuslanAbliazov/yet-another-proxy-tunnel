@@ -5,7 +5,7 @@
 
 ## Быстрый старт
 
-**Зависимости.** Нужны Linux с работающим systemd, Python 3.12+, `sudo`, `iproute2`, `nftables`, `libseccomp2`, поддержка network namespaces, veth и nftables TProxy в ядре. Для HTTPS-проверки нужен `curl`. На Ubuntu:
+**Зависимости.** Нужны Linux с работающим systemd, Python 3.12+, `sudo`, `iproute2`, `nftables`, `libseccomp2`, поддержка network namespaces, veth и nftables TProxy в ядре. Для HTTPS-проверки нужен `curl`. Команда установки на Ubuntu приведена ниже.
 
 ```bash
 sudo apt install python3 iproute2 nftables libseccomp2 ca-certificates curl
@@ -13,9 +13,9 @@ sudo apt install python3 iproute2 nftables libseccomp2 ca-certificates curl
 
 В WSL проверь, что в `/etc/wsl.conf` есть секция `[boot]` со строкой `systemd=true`. Если изменил этот файл, выполни `wsl --shutdown` из PowerShell и снова открой Ubuntu. Служба запускается вместе с дистрибутивом WSL.
 
-**Прокси.** Запусти v2rayN. В настройках основного ядра проверь смешанный порт, доступ из локальной сети для WSL и поддержку UDP. На компьютере, для которого начат проект, этот вход сохранён как `127.0.0.1:10808`. Адрес Windows-хоста в WSL может измениться. В режиме NAT проверь его командой `ip -4 route show default` внутри WSL. В v2rayN выбери профиль VLESS + XHTTP + REALITY и убедись, что запросы с этого входа идут через него, включая DNS и UDP.
+**Прокси.** Запусти v2rayN. Лаунчер поддерживает локальный SOCKS5-вход без логина и пароля. В настройках основного ядра проверь смешанный порт, доступ из локальной сети для WSL и поддержку UDP. На компьютере, для которого начат проект, этот вход сохранён как `127.0.0.1:10808`. Адрес Windows-хоста в WSL может измениться. В режиме NAT проверь его командой `ip -4 route show default` внутри WSL. В v2rayN выбери профиль VLESS + XHTTP + REALITY и убедись, что запросы с этого входа идут через него, включая DNS и UDP.
 
-**Изоляция.** В терминале WSL из каталога репозитория запусти:
+**Изоляция.** В терминале WSL из каталога репозитория запусти команду ниже.
 
 ```bash
 ./enable.sh --app curl --proxy 127.0.0.1:10808
@@ -23,7 +23,7 @@ sudo apt install python3 iproute2 nftables libseccomp2 ca-certificates curl
 
 Скрипт предложит `sudo` для системной настройки, установит службу и зарегистрирует лаунчер. При отсутствии установленного движка он загрузит закреплённый релиз [sing-box](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9) и проверит SHA-256 архива. Для своего проверенного бинарника есть `--sing-box /абсолютный/путь`. Установка поддерживает x86-64 и ARM64.
 
-В новом терминале проверь, что обычная команда обращается к лаунчеру, и выполни диагностику:
+В новом терминале проверь, что обычная команда обращается к лаунчеру, и выполни диагностику.
 
 ```bash
 command -v curl
@@ -80,13 +80,13 @@ yapt list
 ## Тестирование
 
 
-- Локальные тесты:
+- Команда для локальных тестов.
 
   ```bash
   PYTHONPATH=src /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*.py' -v
   ```
 
-- Приёмочные тесты запускаются в GitHub Actions на Ubuntu с сетевыми правами. Для воспроизведения под обычным пользователем с рабочим `sudo` в чистой Linux VM:
+- Приёмочные тесты запускаются в GitHub Actions на Ubuntu с сетевыми правами. Для воспроизведения под обычным пользователем с рабочим `sudo` в чистой Linux VM выполни команду ниже.
 
   ```bash
   /usr/bin/python3 -B tests/acceptance.py --disposable-host
