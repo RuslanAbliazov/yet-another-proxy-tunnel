@@ -30,7 +30,10 @@ def require(condition, message):
 
 
 def run(*args, check=True, **kwargs):
-    return subprocess.run(args, check=check, text=True, timeout=100, **kwargs)
+    result = subprocess.run(args, check=False, text=True, timeout=100, **kwargs)
+    if check and result.returncode:
+        raise AssertionError(f"Command {args!r} exited {result.returncode}\n{result.stdout or ''}{result.stderr or ''}")
+    return result
 
 
 def exact(sock, length):
@@ -264,7 +267,7 @@ def exercise(directory, engine):
     binary.chmod(0o755)
     launcher = Path.home() / ".local/bin" / APP
     require(not launcher.exists(), f"{launcher} already exists")
-    os.environ["PATH"] = str(launcher.parent) + ":/usr/local/bin:/usr/bin:/bin"
+    os.environ["PATH"] = f"{launcher.parent}:{directory}:/usr/local/bin:/usr/bin:/bin"
     fixture, cert = fixture_context(directory)
     with fixture:
         proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
