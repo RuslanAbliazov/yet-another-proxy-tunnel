@@ -272,6 +272,7 @@ def exercise(directory, engine):
     binary.write_text(CLIENT)
     binary.chmod(0o755)
     launcher = Path.home() / ".local/bin" / APP
+    manual = Path("/usr/local/share/man/man1/yapt.1")
     require(not launcher.exists(), f"{launcher} already exists")
     os.environ["PATH"] = f"{launcher.parent}:{directory}:/usr/local/bin:/usr/bin:/bin"
     fixture, cert = fixture_context(directory)
@@ -284,6 +285,8 @@ def exercise(directory, engine):
         try:
             run(*enable, "--proxy", proxy, "--app", APP)
             run("systemctl", "is-enabled", "yapt-relay.service")
+            page = run("man", "-w", "yapt", capture_output=True)
+            require(Path(page.stdout.strip()) == manual, "man did not find the installed yapt page")
             for destination in (V4, f"[{V6}]"):
                 output = run("yapt", "run", "--", "/usr/bin/curl", "-q", "--proxy", "",
                              "--noproxy", "*", "--fail", "--silent", "--max-time", "8",
@@ -329,7 +332,12 @@ def exercise(directory, engine):
             fixture.offline.clear()
             run(str(ROOT / "disable.sh"))
             require(launcher.exists(), "Disabling must leave the fail-closed launcher in place")
+            # Simulate updating an older installation that had no manual.
+            run("sudo", "-n", "rm", "--", str(manual))
             run(str(ROOT / "enable.sh"), "--update")
+            page = run("man", "-P", "cat", "yapt", capture_output=True)
+            require("SOCKS5" in page.stdout and "EXIT STATUS" in page.stdout,
+                    "Updating did not install a readable yapt manual")
             for check in ("is-active", "is-enabled"):
                 status = run("systemctl", check, "yapt-relay.service", check=False, capture_output=True)
                 require(status.returncode != 0, "Updating unexpectedly enabled the disabled relay")

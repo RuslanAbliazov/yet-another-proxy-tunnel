@@ -26,7 +26,7 @@
 
    ```bash
    sudo apt update
-   sudo apt install git curl python3 iproute2 nftables libseccomp2 ca-certificates
+   sudo apt install git curl python3 iproute2 nftables libseccomp2 ca-certificates man-db
    python3 --version
    ```
 
@@ -56,6 +56,8 @@ command -v yapt
 По умолчанию через SOCKS5 идут TCP, UDP и DNS. Для прокси без поддержки UDP добавь `--tcp-only`. Обычный UDP будет заблокирован, DNS продолжит работать через HTTPS. Если SOCKS5 сообщает отдельный адрес UDP-ретранслятора, убедись, что ему можно доверять, и укажи его через `--udp-relay IP:PORT`. Формат адреса IPv6 — `[IP]:PORT`.
 
 `./check.sh` запускает `curl` в отдельной сети и показывает внешний IPv4. Передай ожидаемый адрес аргументом, чтобы сравнить. Для UDP команда проверяет согласование адреса ретранслятора.
+
+`man yapt` открывает установленный [справочник команд](man/yapt.1) на английском.
 
 ## Добавление и удаление приложения
 

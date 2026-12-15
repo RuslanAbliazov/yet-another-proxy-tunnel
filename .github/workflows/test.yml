@@ -16,7 +16,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nftables iproute2 libseccomp2 openssl shellcheck
+          sudo apt-get install -y --no-install-recommends nftables iproute2 libseccomp2 man-db openssl shellcheck
           sudo modprobe nft_tproxy
       - name: Static and unit tests
         run: |

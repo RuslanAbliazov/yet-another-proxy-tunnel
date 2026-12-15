@@ -187,6 +187,7 @@ def root_install(args):
     for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
         if not os.access(executable, os.X_OK):
             raise Error(f"Missing {executable}. See Requirements in the README.")
+    manual = args.manual.read_bytes() if args.manual else None
     # Stop an existing instance with its own code before updating installed files.
     if MAIN.exists():
         command(SYSTEMCTL, "stop", "yapt-relay.service", "yapt-network.service")
@@ -224,6 +225,10 @@ def root_install(args):
         candidate.flush()
         command("/usr/sbin/visudo", "-cf", candidate.name, capture=True)
         atomic_write(sudoers, rule, 0o440)
+    if manual is not None:
+        man_page = Path("/usr/local/share/man/man1/yapt.1")
+        man_page.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        atomic_write(man_page, manual, 0o644)
     atomic_write(Path("/usr/local/bin/yapt"), f'#!/bin/sh\nexec /usr/bin/python3 -I {MAIN} "$@"\n', 0o755)
     command(SYSTEMCTL, "daemon-reload")
     if restart_relay:
@@ -380,6 +385,7 @@ def main(argv):
     install.add_argument("--tcp-only", action="store_true")
     install.add_argument("--engine")
     install.add_argument("--units", required=True)
+    install.add_argument("--manual", type=Path)
     install.add_argument("--dns")
     install.add_argument("--dns-name")
     install.add_argument("--dns-ca")

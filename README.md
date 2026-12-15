@@ -27,7 +27,7 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
 
    ```bash
    sudo apt update
-   sudo apt install git curl python3 iproute2 nftables libseccomp2 ca-certificates
+   sudo apt install git curl python3 iproute2 nftables libseccomp2 ca-certificates man-db
    python3 --version
    ```
 
@@ -57,6 +57,8 @@ command -v yapt
 The default mode sends TCP, UDP and DNS through SOCKS5. For a proxy that supports only TCP, add `--tcp-only` to block other UDP traffic and keep DNS over HTTPS working. If SOCKS5 reports a different UDP relay, verify its address and specify `--udp-relay IP:PORT`. An IPv6 endpoint uses `[IP]:PORT`.
 
 `./check.sh` runs `curl` inside the isolated network and shows the public IPv4. Pass an expected exit IP as its argument to compare. For UDP it checks relay negotiation.
+
+Run `man yapt` for the installed [command reference](man/yapt.1).
 
 ## Add or remove an app
 

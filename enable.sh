@@ -69,8 +69,9 @@ if ! /usr/bin/systemctl show --property=Version --value >/dev/null; then
     exit 1
 fi
 
+resources=(--units "$source_dir/units" --manual "$source_dir/man/yapt.1")
 if "$update"; then
-    sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install --update --units "$source_dir/units"
+    sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install --update "${resources[@]}"
     printf '%s\n' 'Updated yapt using the existing proxy settings and registered launchers.'
     exit
 fi
@@ -88,7 +89,7 @@ if [[ -z "$engine" ]]; then
 fi
 
 sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install \
-    --engine "$engine" --units "$source_dir/units" --proxy "$proxy" "${install_args[@]}"
+    --engine "$engine" --proxy "$proxy" "${resources[@]}" "${install_args[@]}"
 
 # Install the launcher before starting the services. A failed start must leave
 # a registered command pointing at a launcher which refuses direct access.

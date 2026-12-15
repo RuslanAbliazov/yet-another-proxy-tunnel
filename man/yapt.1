@@ -1,0 +1,138 @@
+.TH YAPT 1 "2026-12-15" "Yet Another Proxy Tunnel" "User Commands"
+.SH NAME
+yapt \- run selected Linux commands through a SOCKS5 proxy
+.SH SYNOPSIS
+.B yapt add
+.I name
+.RI [ executable ]
+.br
+.B yapt remove
+.I name
+.br
+.B yapt repair
+.I name
+.br
+.B yapt list
+.br
+.B yapt run \-\-
+.I command
+.RI [ argument \ ...]
+.br
+.B yapt doctor
+.SH DESCRIPTION
+.B yapt
+starts a command and its child processes in an isolated Linux network.
+By default, TCP and UDP go through the configured SOCKS5 proxy.
+DNS goes through the same proxy using DNS over HTTPS.
+Other external traffic is blocked.
+The launcher refuses to start the command if isolation or the SOCKS5
+listener is unavailable.
+Running commands have no direct internet route if the relay goes down.
+.PP
+Protection applies to a registered launcher or
+.BR "yapt run" .
+Starting protection leaves existing processes in their current networks.
+Calling the original executable by path bypasses its launcher.
+.SH COMMANDS
+.TP
+.BI "add " name " [" executable ]
+Register a launcher in
+.IR ~/.local/bin .
+If
+.I executable
+is omitted, resolve
+.I name
+using
+.BR PATH .
+To use the launcher by name, put
+.I ~/.local/bin
+before the original executable's directory in
+.B PATH
+and open a new shell or clear its command cache.
+.TP
+.BI "remove " name
+Unregister the launcher and restore the original command lookup.
+Processes that were launched before removal stay in the isolated network.
+.TP
+.BI "repair " name
+Restore a registered launcher after an external update replaces it.
+The replaced file is saved beside the launcher.
+.TP
+.B list
+List registered commands and check that each launcher is active in
+.BR PATH .
+Use
+.B doctor
+to check the services and proxy.
+.TP
+.BI "run \-\- " command " [" argument " ...]"
+Launch a command once without registering it.
+Use a command name or an absolute executable path.
+.TP
+.B doctor
+Show the configured SOCKS5 endpoint and UDP mode, then check the
+services and proxy response.
+With UDP enabled, this checks SOCKS5 UDP negotiation.
+.SH INSTALLATION AND UPDATES
+Run the following scripts from the repository as a regular user.
+They invoke
+.BR sudo (8)
+when needed.
+.TP
+.BI "./enable.sh \-\-proxy " IP:PORT
+Install the command and start protection, or change the shared proxy.
+All registered launchers use the new proxy on their next invocation.
+Restart any isolated commands that were already running.
+Use
+.B \-\-tcp\-only
+if the proxy lacks UDP support, or
+.BI "\-\-udp\-relay " IP:PORT
+if it uses a separate UDP relay.
+Enclose IPv6 addresses in brackets.
+.TP
+.B "./enable.sh \-\-update"
+After pulling source changes, update the installed command, services and
+manual.
+Proxy settings, registrations and autostart are preserved.
+Running services restart.
+.TP
+.B ./disable.sh
+Stop protection and turn off autostart.
+Registered launchers refuse to run until protection is enabled again.
+Pass an app name to also unregister that launcher.
+.TP
+.B ./check.sh
+Check the installation and print the public IPv4 of an isolated HTTPS request.
+Pass an expected public IPv4 to compare.
+.SH EXIT STATUS
+.B yapt list
+returns 1 when a registered launcher needs attention.
+.B yapt run
+returns the exit status of the launched command when it starts.
+Failed checks and launch errors return a nonzero status.
+.SH FILES
+.TP
+.I /etc/yapt/settings.json
+System-wide proxy and DNS settings.
+.TP
+.I ~/.local/bin/
+Launchers and registration records for the installation user.
+.TP
+.IR yapt-network.service ", " yapt-relay.service
+Systemd units for the isolated network and relay.
+.SH EXAMPLES
+.EX
+yapt run \-\- curl \-I https://example.com/
+yapt add curl
+yapt list
+yapt remove curl
+.EE
+.SH SEE ALSO
+.BR curl (1),
+.BR journalctl (1),
+.BR systemctl (1),
+.BR sudo (8)
+.PP
+.UR https://github.com/RuslanAbliazov/yet-another-proxy-tunnel
+Project documentation
+.UE
