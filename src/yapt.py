@@ -168,12 +168,22 @@ def root_install(args):
     user = invoking_user()
     if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9-]*", user.pw_name):
         raise Error("The current username cannot be used in the launcher sudo rule.")
-    proxy = Endpoint.parse(args.proxy)
-    udp = None if args.tcp_only else Endpoint.parse(args.udp_relay) if args.udp_relay else proxy
-    settings = Settings(proxy, udp, Endpoint.parse(args.dns), args.dns_name,
-                        str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
-    if not args.dns_name or any(char.isspace() for char in args.dns_name):
-        raise Error("Specify the DNS server TLS name.")
+    if args.update:
+        if not all(path.is_file() for path in (MAIN, ENGINE, CONFIG / "settings.json")):
+            raise Error("No existing installation to update. Run ./enable.sh --proxy IP:PORT first.")
+        Settings.load()
+        restart_relay = command(SYSTEMCTL, "is-active", "--quiet", "yapt-relay.service",
+                                check=False).returncode == 0
+    else:
+        proxy = Endpoint.parse(args.proxy)
+        udp = None if args.tcp_only else Endpoint.parse(args.udp_relay) if args.udp_relay else proxy
+        dns_name = args.dns_name if args.dns_name is not None else "cloudflare-dns.com"
+        if not dns_name or any(char.isspace() for char in dns_name):
+            raise Error("Specify the DNS server TLS name.")
+        dns = Endpoint.parse(args.dns) if args.dns is not None else Endpoint("1.1.1.1", 443)
+        settings = Settings(proxy, udp, dns, dns_name,
+                            str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
+        restart_relay = False
     for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
         if not os.access(executable, os.X_OK):
             raise Error(f"Missing {executable}. See Requirements in the README.")
@@ -185,10 +195,11 @@ def root_install(args):
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     for name in ("yapt.py", "network.py"):
         atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
-    atomic_write(ENGINE, Path(args.engine).read_bytes(), 0o755)
-    if args.dns_ca:
-        atomic_write(CONFIG / "dns-ca.pem", Path(args.dns_ca).read_bytes(), 0o644)
-    atomic_write(CONFIG / "settings.json", json.dumps(settings.encode(), indent=2) + "\n", 0o644)
+    if not args.update:
+        atomic_write(ENGINE, Path(args.engine).read_bytes(), 0o755)
+        if args.dns_ca:
+            atomic_write(CONFIG / "dns-ca.pem", Path(args.dns_ca).read_bytes(), 0o644)
+        atomic_write(CONFIG / "settings.json", json.dumps(settings.encode(), indent=2) + "\n", 0o644)
     atomic_write(CONFIG / "resolv.conf", f"nameserver {STUB}\noptions timeout:2 attempts:2\n", 0o644)
     nss = Path("/etc/nsswitch.conf").read_text().splitlines()
     nss = [line for line in nss if not re.match(r"^\s*hosts\s*:", line)]
@@ -215,6 +226,8 @@ def root_install(args):
         atomic_write(sudoers, rule, 0o440)
     atomic_write(Path("/usr/local/bin/yapt"), f'#!/bin/sh\nexec /usr/bin/python3 -I {MAIN} "$@"\n', 0o755)
     command(SYSTEMCTL, "daemon-reload")
+    if restart_relay:
+        command(SYSTEMCTL, "start", "yapt-relay.service")
 
 
 def root_up():
@@ -360,13 +373,15 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.")
     commands = parser.add_subparsers(dest="action", required=True)
     install = commands.add_parser("install")
-    install.add_argument("--proxy", required=True)
+    install_mode = install.add_mutually_exclusive_group(required=True)
+    install_mode.add_argument("--proxy")
+    install_mode.add_argument("--update", action="store_true")
     install.add_argument("--udp-relay")
     install.add_argument("--tcp-only", action="store_true")
-    install.add_argument("--engine", required=True)
+    install.add_argument("--engine")
     install.add_argument("--units", required=True)
-    install.add_argument("--dns", default="1.1.1.1:443")
-    install.add_argument("--dns-name", default="cloudflare-dns.com")
+    install.add_argument("--dns")
+    install.add_argument("--dns-name")
     install.add_argument("--dns-ca")
     add = commands.add_parser("add")
     add.add_argument("name")
@@ -378,6 +393,10 @@ def main(argv):
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.action == "install":
+        if args.update and any((args.engine, args.udp_relay, args.tcp_only, args.dns, args.dns_name, args.dns_ca)):
+            install.error("--update uses the installed engine and network settings")
+        if not args.update and not args.engine:
+            install.error("--engine is required with --proxy")
         if args.tcp_only and args.udp_relay:
             raise Error("Choose either --tcp-only or --udp-relay.")
         root_install(args)

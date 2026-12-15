@@ -277,12 +277,12 @@ def exercise(directory, engine):
     fixture, cert = fixture_context(directory)
     with fixture:
         proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
-        enable = [str(ROOT / "enable.sh"), "--app", APP,
+        enable = [str(ROOT / "enable.sh"),
                   "--dns", f"{DNS}:443", "--dns-name", "resolver.test", "--dns-ca", str(cert)]
         if engine:
             enable += ["--sing-box", engine]
         try:
-            run(*enable, "--proxy", proxy)
+            run(*enable, "--proxy", proxy, "--app", APP)
             run("systemctl", "is-enabled", "yapt-relay.service")
             for destination in (V4, f"[{V6}]"):
                 output = run("yapt", "run", "--", "/usr/bin/curl", "-q", "--proxy", "",
@@ -329,12 +329,24 @@ def exercise(directory, engine):
             fixture.offline.clear()
             run(str(ROOT / "disable.sh"))
             require(launcher.exists(), "Disabling must leave the fail-closed launcher in place")
+            run(str(ROOT / "enable.sh"), "--update")
+            for check in ("is-active", "is-enabled"):
+                status = run("systemctl", check, "yapt-relay.service", check=False, capture_output=True)
+                require(status.returncode != 0, "Updating unexpectedly enabled the disabled relay")
             run(*enable, "--proxy", proxy)
             run(str(launcher), "udp", V4)
             with SocksFixture(fixture.tls) as replacement:
                 fixture.offline.set()
                 address, port = replacement.server_address
                 run(*enable, "--proxy", f"{address}:{port}", "--tcp-only")
+                saved = Path("/etc/yapt/settings.json").read_bytes()
+                run(str(ROOT / "enable.sh"), "--update")
+                require(Path("/etc/yapt/settings.json").read_bytes() == saved,
+                        "Updating altered the saved network settings")
+                run("systemctl", "is-enabled", "yapt-relay.service")
+                result = run("yapt", "list", capture_output=True)
+                require(result.stdout.strip() == f"{APP}\tlauncher active",
+                        "App registration or the English launcher status was lost")
                 run("yapt", "run", "--", "/usr/bin/curl", "-q", "--proxy", "", "--noproxy", "*",
                     "--fail", "--silent", "--max-time", "8", f"http://{V4}:43910")
                 require(("tcp", V4) in replacement.events, "TCP did not switch to the new proxy")
@@ -347,7 +359,7 @@ def exercise(directory, engine):
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")
-            print("Acceptance passed: TCP, UDP, IPv6, DNS, autostart, add/remove, proxy switching and fail-closed.")
+            print("Acceptance passed: TCP, UDP, IPv6, DNS, app registration, proxy switching, updating and fail-closed.")
         finally:
             run("sudo", "-n", "systemctl", "disable", "--now", "yapt-relay.service", check=False)
             run("sudo", "-n", "systemctl", "stop", "yapt-network.service", check=False)

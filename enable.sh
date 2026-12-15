@@ -5,6 +5,7 @@ source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 app=
 engine=
 proxy=
+update=false
 install_args=()
 while (($#)); do
     case "$1" in
@@ -25,8 +26,14 @@ while (($#)); do
             install_args+=("$1")
             shift
             ;;
+        --update)
+            update=true
+            shift
+            ;;
         -h|--help)
-            printf '%s\n' 'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]'
+            printf '%s\n' \
+                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
+                '       ./enable.sh --update'
             exit
             ;;
         *)
@@ -40,7 +47,12 @@ if (( EUID == 0 )); then
     printf '%s\n' 'Run ./enable.sh as your regular user. The installer will call sudo.' >&2
     exit 1
 fi
-if [[ -z "$proxy" ]]; then
+if "$update"; then
+    if [[ -n "$proxy" || -n "$app" || -n "$engine" || ${#install_args[@]} -ne 0 ]]; then
+        printf '%s\n' '--update uses the installed settings and takes no other options.' >&2
+        exit 2
+    fi
+elif [[ -z "$proxy" ]]; then
     printf '%s\n' 'Specify a SOCKS5 endpoint with --proxy IP:PORT. See ./enable.sh --help.' >&2
     exit 2
 fi
@@ -55,6 +67,12 @@ done
 if ! /usr/bin/systemctl show --property=Version --value >/dev/null; then
     printf '%s\n' 'systemd is unavailable. On WSL, set systemd=true under [boot] in /etc/wsl.conf and restart WSL.' >&2
     exit 1
+fi
+
+if "$update"; then
+    sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install --update --units "$source_dir/units"
+    printf '%s\n' 'Updated yapt using the existing proxy settings and registered launchers.'
+    exit
 fi
 
 temporary=
