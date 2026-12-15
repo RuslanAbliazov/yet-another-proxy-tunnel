@@ -72,3 +72,5 @@ curl -I https://example.com/
 - Если службы не запустились, выполни `yapt doctor` или `sudo journalctl -u yapt-network -u yapt-relay -n 100 --no-pager`. После внешнего обновления приложения проверь `yapt list`. Если обновление заменило лаунчер, восстанови его через `yapt repair ИМЯ`.
 
 [Тесты в GitHub Actions](.github/workflows/test.yml) проверяют TCP, UDP, DNS и работу при отказе прокси. [Сообщить о проблеме](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
+
+[Лицензия MIT](LICENSE)
