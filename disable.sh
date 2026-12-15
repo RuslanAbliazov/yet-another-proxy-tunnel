@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (($# > 1)); then
-    printf '%s\n' 'Использование: ./disable.sh [имя-приложения-для-возврата-прямого-запуска]' >&2
+    printf '%s\n' 'Usage: ./disable.sh [app-to-unregister]' >&2
     exit 2
 fi
 # Stop the relay before removing its network. Registered launchers stay in

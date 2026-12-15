@@ -53,7 +53,7 @@ class Registry:
 
     def files(self, name):
         if not APP_NAME.fullmatch(name) or name in {"yapt", ".", ".."}:
-            raise Error(f"Недопустимое имя приложения: {name!r}")
+            raise Error(f"Invalid app name: {name!r}")
         return (
             self.directory / name,
             self.directory / f".yapt-original-{name}",
@@ -87,22 +87,22 @@ class Registry:
             if entry.exists():
                 if self.is_launcher(target, original):
                     return
-                raise Error(f"Точка входа {target} изменилась. Сначала выполни yapt repair {name}.")
+                raise Error(f"Launcher {target} changed. Run yapt repair {name} first.")
             if os.path.lexists(original):
-                raise Error(f"Резервный файл {original} уже существует. Проверь его вручную.")
+                raise Error(f"Backup {original} already exists. Inspect it before continuing.")
             first = shutil.which(name)
             executable = Path(os.path.abspath(executable or first or ""))
             if not executable.is_file() or not os.access(executable, os.X_OK):
-                raise Error(f"Исполняемый файл {name} не найден.")
+                raise Error(f"Executable {name} was not found.")
             replace = target.is_file()
             if os.path.lexists(target) and (not replace or executable != target):
-                raise Error(f"Точка входа {target} занята пользователем.")
+                raise Error(f"Launcher path {target} is already in use.")
             if first and Path(os.path.abspath(first)) != target:
                 search_path = [Path(os.path.abspath(item)) for item in os.get_exec_path()]
                 if self.directory not in search_path or search_path.index(self.directory) >= search_path.index(Path(os.path.abspath(first)).parent):
-                    raise Error(f"Добавь {self.directory} в начало PATH и открой новый терминал.")
+                    raise Error(f"Put {self.directory} at the start of PATH and open a new terminal.")
             elif not first and self.directory not in [Path(os.path.abspath(item)) for item in os.get_exec_path()]:
-                raise Error(f"Добавь {self.directory} в начало PATH и открой новый терминал.")
+                raise Error(f"Put {self.directory} at the start of PATH and open a new terminal.")
             try:
                 if replace:
                     os.link(target, original, follow_symlinks=False)
@@ -121,7 +121,7 @@ class Registry:
             if not entry.exists():
                 return
             if not self.is_launcher(target, original):
-                raise Error(f"Точка входа {target} изменилась. Сначала выполни yapt repair {name}.")
+                raise Error(f"Launcher {target} changed. Run yapt repair {name} first.")
             if json.loads(entry.read_text())["restore_original"]:
                 os.replace(original, target)
             else:
@@ -133,13 +133,13 @@ class Registry:
         target, original, entry = self.files(name)
         with self.locked():
             if not entry.exists() or not original.is_file():
-                raise Error(f"Нет записи или резервного файла для {name}.")
+                raise Error(f"Registration or backup is missing for {name}.")
             if self.is_launcher(target, original):
                 return
             if os.path.lexists(target):
                 previous = target.with_name(f".yapt-replaced-{name}-{time.time_ns()}")
                 os.replace(target, previous)
-                print(f"Заменённый файл сохранён в {previous}.")
+                print(f"Moved the replaced file to {previous}.")
             atomic_write(target, self.launch_script(original), 0o755)
 
     def list(self):
@@ -153,13 +153,13 @@ class Registry:
 
 def require_root():
     if os.geteuid() != 0:
-        raise Error("Для настройки системы нужны права sudo.")
+        raise Error("Use sudo to configure the system.")
 
 
 def invoking_user():
     value = os.environ.get("SUDO_UID", "")
     if not value.isdecimal() or int(value) == 0:
-        raise Error("Запусти команду из учётной записи обычного пользователя.")
+        raise Error("Run this command from a regular user account.")
     return pwd.getpwuid(int(value))
 
 
@@ -167,16 +167,16 @@ def root_install(args):
     require_root()
     user = invoking_user()
     if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9-]*", user.pw_name):
-        raise Error("Имя пользователя не подходит для правила sudo.")
+        raise Error("The current username cannot be used in the launcher sudo rule.")
     proxy = Endpoint.parse(args.proxy)
     udp = None if args.tcp_only else Endpoint.parse(args.udp_relay) if args.udp_relay else proxy
     settings = Settings(proxy, udp, Endpoint.parse(args.dns), args.dns_name,
                         str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
     if not args.dns_name or any(char.isspace() for char in args.dns_name):
-        raise Error("Укажи TLS-имя DNS-сервера.")
+        raise Error("Specify the DNS server TLS name.")
     for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
         if not os.access(executable, os.X_OK):
-            raise Error(f"Не установлен {executable}. См. зависимости в README.")
+            raise Error(f"Missing {executable}. See Requirements in the README.")
     # Stop an existing instance with its own code before updating installed files.
     if MAIN.exists():
         command(SYSTEMCTL, "stop", "yapt-relay.service", "yapt-network.service")
@@ -246,7 +246,7 @@ def install_socket_filter():
     ]
     ctx = sec.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
     if not ctx:
-        raise Error("Не удалось создать фильтр seccomp.")
+        raise Error("Could not create the seccomp filter.")
     allow_families = {socket.AF_INET, socket.AF_INET6}
     fail = 0x00050000 | errno.EAFNOSUPPORT  # SCMP_ACT_ERRNO
     try:
@@ -255,16 +255,16 @@ def install_socket_filter():
             if family not in allow_families:
                 comparison = Comparison(0, 4, family, 0)  # SCMP_CMP_EQ
                 if sec.seccomp_rule_add_array(ctx, fail, sock, 1, ctypes.byref(comparison)):
-                    raise Error("Не удалось ограничить семейства сокетов.")
+                    raise Error("Could not restrict socket address families.")
         high = Comparison(0, 5, 64, 0)  # SCMP_CMP_GE
         if sec.seccomp_rule_add_array(ctx, fail, sock, 1, ctypes.byref(high)):
-            raise Error("Не удалось ограничить семейства сокетов.")
+            raise Error("Could not restrict socket address families.")
         for name in (b"io_uring_setup", b"io_uring_enter", b"io_uring_register", b"socketcall"):
             number = sec.seccomp_syscall_resolve_name(name)
             if number >= 0 and sec.seccomp_rule_add_array(ctx, fail, number, 0, None):
-                raise Error(f"Не удалось ограничить {name.decode()}.")
+                raise Error(f"Could not restrict {name.decode()}.")
         if sec.seccomp_load(ctx):
-            raise Error("Не удалось применить фильтр seccomp.")
+            raise Error("Could not apply the seccomp filter.")
     finally:
         sec.seccomp_release(ctx)
 
@@ -289,7 +289,7 @@ def worker(args):
     os.setuid(user.pw_uid)
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0):  # PR_SET_NO_NEW_PRIVS
-        raise Error("Не удалось запретить повышение привилегий.")
+        raise Error("Could not prevent privilege escalation.")
     install_socket_filter()
     env = {key: value for key, value in os.environ.items()
            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
@@ -302,12 +302,12 @@ def enter(args):
     require_root()
     invoking_user()
     if len(args) < 2 or not Path(args[1]).is_absolute():
-        raise Error("Для запуска требуется абсолютный путь к приложению.")
+        raise Error("Launching an app requires an absolute executable path.")
     if not (RUNTIME / "owned").exists() or any(
         command(SYSTEMCTL, "is-active", "--quiet", unit, check=False).returncode
         for unit in ("yapt-network.service", "yapt-relay.service")
     ):
-        raise Error("Изоляция не запущена. Проверь службы командой ./check.sh.")
+        raise Error("Isolation is down. Check the services with yapt doctor.")
     command("/usr/sbin/nft", "list", "table", "inet", RULESET, capture=True)
     settings = Settings.load()
     probe(settings, verify_udp=False)
@@ -331,16 +331,16 @@ def relay_ready():
         if expected <= bound:
             return
         time.sleep(0.1)
-    raise Error("sing-box не открыл ожидаемые TCP- и UDP-сокеты IPv4 и IPv6.")
+    raise Error("sing-box did not open the expected IPv4 and IPv6 TCP and UDP sockets.")
 
 
 def check_status():
     settings = Settings.load()
-    print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'заблокирован, кроме DNS через DoH'}")
+    print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked, DNS uses DoH'}")
     for unit in ("yapt-network.service", "yapt-relay.service"):
         command(SYSTEMCTL, "is-active", "--quiet", unit)
     probe(settings)
-    print("Службы запущены. SOCKS5 ответил на проверку.")
+    print("Services are running and SOCKS5 responded.")
 
 
 def main(argv):
@@ -357,10 +357,10 @@ def main(argv):
             require_root()
             delete_owned()
         return
-    parser = argparse.ArgumentParser(prog="yapt", description="Запуск Linux-приложений в отдельной сети через SOCKS5.")
+    parser = argparse.ArgumentParser(prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.")
     commands = parser.add_subparsers(dest="action", required=True)
     install = commands.add_parser("install")
-    install.add_argument("--proxy", default="127.0.0.1:10808")
+    install.add_argument("--proxy", required=True)
     install.add_argument("--udp-relay")
     install.add_argument("--tcp-only", action="store_true")
     install.add_argument("--engine", required=True)
@@ -379,24 +379,24 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.action == "install":
         if args.tcp_only and args.udp_relay:
-            raise Error("--tcp-only и --udp-relay исключают друг друга.")
+            raise Error("Choose either --tcp-only or --udp-relay.")
         root_install(args)
         return
     if args.action == "doctor":
         check_status()
         return
     if os.geteuid() == 0:
-        raise Error("Запусти эту команду от обычного пользователя.")
+        raise Error("Run this command as your regular user.")
     registry = Registry(Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/bin")
     if args.action == "run":
         arguments = args.command
         if arguments and arguments[0] == "--":
             arguments = arguments[1:]
         if not arguments:
-            raise Error("Укажи команду, например yapt run -- curl https://example.com.")
+            raise Error("Specify a command, for example yapt run -- curl https://example.com.")
         executable = shutil.which(arguments[0])
         if executable is None:
-            raise Error(f"Команда {arguments[0]} не найдена.")
+            raise Error(f"Command {arguments[0]} was not found.")
         candidate = Path(executable).name
         if APP_NAME.fullmatch(candidate) and candidate != "yapt":
             registered, original, entry = registry.files(candidate)
@@ -409,14 +409,14 @@ def main(argv):
     if args.action == "list":
         results = list(registry.list())
         for name, protected in results:
-            print(f"{name}\t{'лаунчер активен' if protected else 'проверь путь или выполни yapt repair'}")
+            print(f"{name}\t{'launcher active' if protected else 'check PATH or run yapt repair'}")
         return int(any(not protected for _, protected in results))
     if args.action == "add":
         registry.add(args.name, args.executable)
-        print(f"{args.name} зарегистрировано. Проверь команду из нового терминала.")
+        print(f"Registered {args.name}. Check the command in a new terminal.")
     else:
         getattr(registry, args.action)(args.name)
-        print(f"{args.name}: {args.action} выполнено.")
+        print(f"{args.name}: {args.action} complete.")
 
 
 if __name__ == "__main__":

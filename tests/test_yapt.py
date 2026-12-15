@@ -30,7 +30,7 @@ class FakeSocket:
 
 class NetworkTests(unittest.TestCase):
     def setUp(self):
-        self.proxy = Endpoint.parse("127.0.0.1:10808")
+        self.proxy = Endpoint.parse("192.0.2.10:10808")
 
     def test_numeric_endpoint_validation(self):
         self.assertEqual(str(Endpoint.parse("[::1]:1000")), "[::1]:1000")
@@ -49,14 +49,14 @@ class NetworkTests(unittest.TestCase):
         settings = Settings(self.proxy, None)
         self.assertEqual(render_engine(settings)["outbounds"][0]["network"], "tcp")
         rules = render_firewall(settings, 700)
-        self.assertNotIn("ip daddr 127.0.0.1 udp dport", rules)
+        self.assertNotIn("ip daddr 192.0.2.10 udp dport", rules)
         self.assertIn("udp dport 53 tproxy", rules)
         self.assertIn('iifname "yapt-host" counter drop', rules)
 
     def test_udp_guard_uses_the_configured_endpoint(self):
         relay = Endpoint.parse("192.0.2.11:10811")
         rules = render_firewall(Settings(self.proxy, relay), 700)
-        self.assertIn("meta skuid 700 ip daddr 127.0.0.1 tcp dport 10808 accept", rules)
+        self.assertIn("meta skuid 700 ip daddr 192.0.2.10 tcp dport 10808 accept", rules)
         self.assertIn("meta skuid 700 ip daddr 192.0.2.11 udp dport 10811 accept", rules)
         self.assertIn("meta skuid 700 counter drop", rules)
         self.assertIn("tproxy ip6 to [fd59:4150:5400:1::1]:41719", rules)
@@ -73,7 +73,7 @@ class NetworkTests(unittest.TestCase):
             probe(Settings(self.proxy, self.proxy))
 
     def test_http_listener_is_not_accepted(self):
-        with patch("network.socket.create_connection", return_value=FakeSocket(b"HT")), self.assertRaisesRegex(Error, "не принял SOCKS5"):
+        with patch("network.socket.create_connection", return_value=FakeSocket(b"HT")), self.assertRaisesRegex(Error, "did not accept unauthenticated SOCKS5"):
             probe(Settings(self.proxy, None))
 
 
@@ -117,7 +117,7 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(backup.is_symlink())
         self.assertTrue(binary.exists())
         self.make_program(self.bin / "sample-client")
-        with self.assertRaisesRegex(Error, "занята"):
+        with self.assertRaisesRegex(Error, "already in use"):
             self.registry.add("sample-client", str(binary))
 
     def test_repair_keeps_replaced_file(self):

@@ -32,7 +32,7 @@ def command(*args, check=True, capture=False, input=None, timeout=30):
     )
     if check and result.returncode:
         detail = (result.stderr or "").strip()
-        raise Error(f"Команда завершилась с ошибкой: {' '.join(args)}" + (f"\n{detail}" if detail else ""))
+        raise Error(f"Command failed: {' '.join(args)}" + (f"\n{detail}" if detail else ""))
     return result
 
 
@@ -52,7 +52,7 @@ class Endpoint:
             if not separator or not 1 <= number <= 65535 or ip.is_unspecified or ip.is_multicast or getattr(ip, "scope_id", None):
                 raise ValueError
         except ValueError as exc:
-            raise Error(f"Укажи числовой IP и порт, например 127.0.0.1:10808. Получено: {value!r}") from exc
+            raise Error(f"Expected a numeric IP and port, such as 127.0.0.1:1080. Got {value!r}.") from exc
         return cls(str(ip), number)
 
     def __str__(self):
@@ -160,7 +160,7 @@ def read_exact(sock, size):
     while len(data) < size:
         part = sock.recv(size - len(data))
         if not part:
-            raise Error("SOCKS5 закрыл соединение до конца ответа.")
+            raise Error("SOCKS5 closed the connection before sending a complete reply.")
         data.extend(part)
     return bytes(data)
 
@@ -170,23 +170,23 @@ def probe(settings, verify_udp=True):
         with socket.create_connection((settings.proxy.address, settings.proxy.port), timeout=3) as sock:
             sock.sendall(b"\x05\x01\x00")
             if read_exact(sock, 2) != b"\x05\x00":
-                raise Error("Порт не принял SOCKS5 без пароля.")
+                raise Error("The listener did not accept unauthenticated SOCKS5.")
             if not settings.udp or not verify_udp:
                 return
             sock.sendall(b"\x05\x03\x00\x01" + b"\x00" * 6)
             version, status, reserved, family = read_exact(sock, 4)
             if (version, status, reserved) != (5, 0, 0):
-                raise Error(f"SOCKS5 отклонил UDP ASSOCIATE, код {status}.")
+                raise Error(f"SOCKS5 rejected UDP ASSOCIATE with status {status}.")
             if family in (1, 4):
                 address = ipaddress.ip_address(read_exact(sock, 4 if family == 1 else 16))
             else:
-                raise Error("SOCKS5 вернул UDP-ретранслятор без числового IP.")
+                raise Error("SOCKS5 returned a UDP relay without a numeric IP address.")
             port = struct.unpack("!H", read_exact(sock, 2))[0]
             relay = Endpoint(settings.proxy.address if address.is_unspecified else str(address), port)
             if relay != settings.udp:
-                raise Error(f"SOCKS5 вернул UDP-вход {relay}, а файрвол настроен на {settings.udp}. Проверь этот адрес и укажи его явно через --udp-relay.")
+                raise Error(f"SOCKS5 returned UDP relay {relay}. The firewall allows {settings.udp}. Verify the address before setting it with --udp-relay.")
     except OSError as exc:
-        raise Error(f"SOCKS5 {settings.proxy} недоступен: {exc}") from exc
+        raise Error(f"SOCKS5 {settings.proxy} is unavailable: {exc}") from exc
 
 
 def delete_owned():
@@ -216,23 +216,23 @@ def configure_network(settings, uid):
     delete_owned()
     links = json.loads(command(ip, "-j", "link", "show", capture=True).stdout)
     if {LINK, PEER} & {item["ifname"] for item in links} or Path(f"/run/netns/{NS}").exists():
-        raise Error("Имена интерфейсов или сети yapt уже заняты.")
+        raise Error("The yapt interface or network namespace names are already in use.")
     tables = json.loads(command(nft, "-j", "list", "tables", capture=True).stdout)
     if any(entry.get("table", {}).get("name") == RULESET for entry in tables["nftables"]):
-        raise Error("Таблица файрвола yapt_guard уже занята.")
+        raise Error("The yapt_guard firewall table is already in use.")
     for family, address, bits in (("-4", HOST4, 30), ("-6", HOST6, 126)):
         rules = json.loads(command(ip, family, "-j", "rule", "show", capture=True).stdout)
         if any(str(rule.get("priority")) == PRIORITY for rule in rules):
-            raise Error(f"Приоритет маршрутизации {PRIORITY} уже занят.")
+            raise Error(f"Routing priority {PRIORITY} is already in use.")
         routes = json.loads(command(ip, family, "-j", "route", "show", "table", "all", capture=True).stdout)
         block = ipaddress.ip_network(f"{address}/{bits}", strict=False)
         for route in routes:
             if str(route.get("table")) == TABLE:
-                raise Error(f"Таблица маршрутизации {TABLE} уже занята.")
+                raise Error(f"Routing table {TABLE} is already in use.")
             destination = route.get("dst", "default")
             if destination not in ("default", "0.0.0.0/0", "::/0"):
                 if block.overlaps(ipaddress.ip_network(destination, strict=False)):
-                    raise Error(f"Подсеть {block} пересекается с маршрутом {destination}.")
+                    raise Error(f"Subnet {block} overlaps route {destination}.")
     (RUNTIME / "owned").touch(exist_ok=False)
     try:
         command(ip, "netns", "add", NS)

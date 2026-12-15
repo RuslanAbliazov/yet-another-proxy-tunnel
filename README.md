@@ -1,95 +1,75 @@
 # Yet Another Proxy Tunnel
 
+[![Network tests](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml/badge.svg?branch=main&event=push)](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml)
+[Русская версия](README.ru.md)
 
-В обычном терминале зарегистрированное приложение запускается привычной командой. Лаунчер проверяет изоляцию перед запуском. Если службы остановлены или порт SOCKS5 не отвечает, приложение не запускается. Если прокси пропадает после запуска, приложение остаётся в отдельной сети и теряет внешний доступ.
+Send selected Linux commands through an existing SOCKS5 proxy, even if they have no proxy settings. `yapt` starts each command and its child processes in an isolated network. Its systemd services start at boot. If the relay or SOCKS5 listener goes down, the application has no direct route to the internet.
 
-## Быстрый старт
+[Requirements](#requirements) · [Quick start](#quick-start) · [Add or remove an app](#add-or-remove-an-app) · [Change or disable the proxy](#change-or-disable-the-proxy) · [Limits and troubleshooting](#limits-and-troubleshooting)
 
-**Зависимости.** Нужны Linux с работающим systemd, Python 3.12+, `sudo`, `iproute2`, `nftables`, `libseccomp2`, поддержка network namespaces, veth и nftables TProxy в ядре. Для HTTPS-проверки нужен `curl`. Команда установки на Ubuntu приведена ниже.
+## Requirements
+
+- Linux or WSL2 on x86-64 or ARM64, with systemd, Python 3.12+, `sudo`, network namespaces, veth and nftables TProxy. Tested on Ubuntu 24.04. Works without a TUN device.
+- A reachable SOCKS5 listener that accepts connections without authentication. Use a listener you trust, bound to localhost or restricted to your machine's private network. The examples use a local proxy on port `1080`.
+- On WSL2, [enable systemd](https://learn.microsoft.com/en-us/windows/wsl/systemd). If the proxy runs on Windows in [WSL's NAT mode](https://learn.microsoft.com/en-us/windows/wsl/networking#default-networking-mode-nat), use the gateway from `ip -4 route show default` as the proxy IP, and allow connections from WSL to that port.
+
+## Quick start
+
+On Ubuntu, install the dependencies and clone the repository.
 
 ```bash
-sudo apt install python3 iproute2 nftables libseccomp2 ca-certificates curl
+sudo apt install git curl python3 iproute2 nftables libseccomp2 ca-certificates
+git clone https://github.com/RuslanAbliazov/yet-another-proxy-tunnel.git
+cd yet-another-proxy-tunnel
 ```
 
-В WSL проверь, что в `/etc/wsl.conf` есть секция `[boot]` со строкой `systemd=true`. Если изменил этот файл, выполни `wsl --shutdown` из PowerShell и снова открой Ubuntu. Служба запускается вместе с дистрибутивом WSL.
-
-**Прокси.** Запусти v2rayN. Лаунчер поддерживает локальный SOCKS5-вход без логина и пароля. В настройках основного ядра проверь смешанный порт, доступ из локальной сети для WSL и поддержку UDP. На компьютере, для которого начат проект, этот вход сохранён как `127.0.0.1:10808`. Адрес Windows-хоста в WSL может измениться. В режиме NAT проверь его командой `ip -4 route show default` внутри WSL. В v2rayN выбери профиль VLESS + XHTTP + REALITY и убедись, что запросы с этого входа идут через него, включая DNS и UDP.
-
-**Изоляция.** В терминале WSL из каталога репозитория запусти команду ниже.
+Run the installer as your regular user. Replace `127.0.0.1:1080` with your SOCKS5 address. The installer uses `sudo` to configure the services and verifies the SHA-256 of the pinned [sing-box](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9) release on first install.
 
 ```bash
-./enable.sh --app curl --proxy 127.0.0.1:10808
-```
-
-Скрипт предложит `sudo` для системной настройки, установит службу и зарегистрирует лаунчер. При отсутствии установленного движка он загрузит закреплённый релиз [sing-box](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9) и проверит SHA-256 архива. Для своего проверенного бинарника есть `--sing-box /абсолютный/путь`. Установка поддерживает x86-64 и ARM64.
-
-В новом терминале проверь, что обычная команда обращается к лаунчеру, и выполни диагностику.
-
-```bash
-command -v curl
-yapt list
+./enable.sh --proxy 127.0.0.1:1080 --tcp-only
 ./check.sh
 ```
 
-В списке ожидается `curl    лаунчер активен`. Проверка запускает `curl` с отключёнными переменными прокси и выводит внешний IPv4. Если знаешь ожидаемый адрес прокси, запусти `./check.sh 203.0.113.10`, подставив свой адрес. Сравнение подтверждает выход для этого запроса. Для проверки протоколов и отказов используй приёмочные тесты ниже.
+`--tcp-only` tunnels TCP and sends DNS over HTTPS through the proxy. To also tunnel UDP, omit `--tcp-only`. The proxy must support SOCKS5 UDP ASSOCIATE. If it returns a separate UDP relay, specify its trusted numeric address with `--udp-relay IP:PORT`. An IPv6 endpoint uses `[IP]:PORT`.
 
-## Добавление, удаление и отмена
+`./check.sh` runs `curl` inside the isolated network and shows the public IPv4. Pass an expected exit IP as its argument to compare. For UDP it checks relay negotiation.
 
-| Команда | Результат |
-| --- | --- |
-| `yapt add git` | Добавляет защищённый лаунчер для обычной команды `git`. |
-| `yapt add my-tool /полный/путь/к/файлу` | Создаёт лаунчер с выбранным именем. |
-| `yapt list` | Показывает список и проверяет, совпадает ли активный путь с лаунчером. |
-| `yapt run -- curl https://example.com` | Разовый запуск в отдельной сети, без регистрации команды. |
-| `yapt remove git` | Убирает лаунчер. Восстанавливает оригинал, если он стоял на этом месте. Уже запущенные процессы остаются в своей сети. |
-| `./disable.sh` | Останавливает и выключает службы. Зарегистрированные команды прекращают запускаться, пока защита отключена. |
-| `./disable.sh curl` | Выключает службы и явно возвращает обычный запуск `curl`. |
-| `yapt repair curl` | Восстанавливает лаунчер после внешней замены и сохраняет заменивший файл рядом. |
+## Add or remove an app
 
-Автозагрузка включает `yapt-relay.service`, от которой зависит `yapt-network.service`. Для запуска защищённой команды используется `~/.local/bin`. Он должен стоять в `PATH` раньше других директорий с одноимённой командой. После добавления или удаления открой новый терминал, чтобы очистить кэш путей оболочки.
+Try a one-off download without registering a command.
 
-Установка регистрирует приложения для той учётной записи, которая её выполнила. Правило sudo без пароля разрешает только запуск через защищённый вход. Приложение выполняется с исходным UID. Обычная команда под защитой, когда она разрешается в лаунчер. Явный запуск другого экземпляра бинарника, запуск уже открытой программы и сетевые обращения браузера на Windows находятся вне этой изоляции.
-
-## Как это работает
-
-```text
-Приложение и дочерние процессы
-  → отдельная сеть Linux (IPv4 и IPv6)
-  → файрвол nftables и прозрачный вход sing-box
-  → проверенный SOCKS5 и UDP-ретранслятор
-  → v2rayN → выбранный удалённый профиль
+```bash
+yapt run -- curl -fsS https://example.com/ -o /dev/null
 ```
 
-Проект создаёт свою пару veth, таблицу `inet yapt_guard` и маршруты для прозрачного прокси. Ядро перенаправляет TCP и UDP с интерфейса приложения на sing-box. Форвардинг через эту пару закрыт. Отдельная учётная запись ретранслятора может отправлять пакеты в изолированную сеть и обращаться только к заданным SOCKS5- и UDP-адресам. У sing-box один исходящий маршрут через SOCKS5. Прямые DNS-запросы перехватываются и преобразуются в DNS over HTTPS через тот же SOCKS5. Внешние протоколы за пределами TCP и UDP отбрасываются.
+To proxy ordinary `curl` invocations, put `export PATH="$HOME/.local/bin:$PATH"` in your shell startup file, such as `~/.bashrc`, and open a new terminal.
 
-Сам VPN и его правила маршрутизации задаются в v2rayN. Сетевой контроль на стороне WSL подтверждает передачу только на разрешённый вход. Для подтверждения публичного выхода через выбранный профиль сравни ожидаемый адрес и проверь поведение при отключении профиля на стороне v2rayN, когда SOCKS5-порт остаётся открыт.
+```bash
+yapt add curl
+hash -r
+command -v curl
+yapt list
+curl -I https://example.com/
+```
 
+The path should be `~/.local/bin/curl` and the list should report `launcher active`. Run `yapt remove curl` and `hash -r` to restore ordinary launches. To register a specific binary under a new name, use `yapt add NAME /absolute/path/to/program`.
 
-## Диагностика
+## Change or disable the proxy
 
-| Сообщение | Что проверить |
-| --- | --- |
-| `systemd недоступен` | Проверь настройку WSL и запусти дистрибутив заново. |
-| `SOCKS5 … недоступен` | Проверь адрес Windows-хоста, открыт ли v2rayN и разрешён ли доступ из WSL. |
-| `SOCKS5 вернул UDP-вход …` | Сверь IP и порт с настройками v2rayN. Если это ожидаемый ретранслятор, передай `./enable.sh --udp-relay IP:PORT` вместе с остальными параметрами. Чтобы блокировать внешний UDP и оставить TCP с DoH, используй `--tcp-only`. |
-| Ошибка TProxy или нет службы | Выполни `sudo journalctl -u yapt-network -u yapt-relay -n 100 --no-pager`. Проверь доступность модуля `nft_tproxy` и конфликт с другим файрволом. |
-| `лаунчер активен` отсутствует | Проверь `type -a имя` в новом терминале. Если штатный установщик заменил лаунчер, `yapt repair имя` вернёт защищённый запуск из сохранённой копии. |
+The installation uses one SOCKS5 endpoint for all registered commands. To switch it, rerun the installer with the new address and your preferred UDP mode. Active connections are interrupted. Restart any isolated programs you already had open.
 
-Встроенный самообновляющийся установщик защищённой программы может потребовать записи в `~/.local/bin`. Внутри изоляции эта директория доступна на чтение. Внешний установщик запускай отдельно, а до первого запуска программы снова проверь лаунчер через `yapt list`. При штатном отключении сети скрипт убирает veth прежде, чем удалять правила. Другие наборы правил nftables и конфигурация v2rayN в установку не входят.
+```bash
+./enable.sh --proxy 127.0.0.1:1081 --tcp-only
+./check.sh
+```
 
-## Тестирование
+Run `./disable.sh` to stop the services and turn off autostart. Registered commands refuse to launch while protection is off. `./disable.sh curl` additionally unregisters `curl` and restores its ordinary launch. To turn protection back on, rerun `./enable.sh` with your proxy address.
 
+## Limits and troubleshooting
 
-- Команда для локальных тестов.
+- Protection applies when you use a registered launcher or `yapt run`. An explicit path to the original binary, an already running program, and Windows applications use their own network paths.
+- External TCP and enabled UDP go to SOCKS5. The firewall blocks other external traffic. DNS uses Cloudflare DoH by default. Your SOCKS5 server controls the public exit and any upstream routing or fallback.
+- Apps that require host Unix sockets, D-Bus, desktop keyrings or WSL interop may be incompatible. The setup installs privileged system services for one Linux user and assumes the host and its firewall administration are trusted.
+- For a stopped service, run `yapt doctor` or `sudo journalctl -u yapt-network -u yapt-relay -n 100 --no-pager`. After an external app update, check `yapt list` and use `yapt repair NAME` if the update replaced a launcher.
 
-  ```bash
-  PYTHONPATH=src /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*.py' -v
-  ```
-
-- Приёмочные тесты запускаются в GitHub Actions на Ubuntu с сетевыми правами. Для воспроизведения под обычным пользователем с рабочим `sudo` в чистой Linux VM выполни команду ниже.
-
-  ```bash
-  /usr/bin/python3 -B tests/acceptance.py --disposable-host
-  ```
-
-  Приёмка проверяет TCP и UDP по IPv4 и IPv6, DNS через SOCKS5, попытки прямого TCP/UDP, остановку ретранслятора при живом клиенте, отказ запуска при выключенной службе, включение автозагрузки и обратимость регистрации. Живой тест с v2rayN отдельно проверяет связку WSL и Windows. В WSL после холодного старта выполни `./check.sh`, затем выключи v2rayN и повтори запуск тестовой команды `yapt run -- curl https://example.com`. Она должна завершиться ошибкой. Для настоящего UDP нужен UDP-тест того же маршрута, потому что ответ SOCKS5 на UDP ASSOCIATE подтверждает только согласование адреса.
+The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).

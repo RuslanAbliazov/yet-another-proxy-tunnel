@@ -277,12 +277,12 @@ def exercise(directory, engine):
     fixture, cert = fixture_context(directory)
     with fixture:
         proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
-        enable = [str(ROOT / "enable.sh"), "--app", APP, "--proxy", proxy,
+        enable = [str(ROOT / "enable.sh"), "--app", APP,
                   "--dns", f"{DNS}:443", "--dns-name", "resolver.test", "--dns-ca", str(cert)]
         if engine:
             enable += ["--sing-box", engine]
         try:
-            run(*enable)
+            run(*enable, "--proxy", proxy)
             run("systemctl", "is-enabled", "yapt-relay.service")
             for destination in (V4, f"[{V6}]"):
                 output = run("yapt", "run", "--", "/usr/bin/curl", "-q", "--proxy", "",
@@ -329,12 +329,25 @@ def exercise(directory, engine):
             fixture.offline.clear()
             run(str(ROOT / "disable.sh"))
             require(launcher.exists(), "Disabling must leave the fail-closed launcher in place")
-            run(*enable)
+            run(*enable, "--proxy", proxy)
             run(str(launcher), "udp", V4)
+            with SocksFixture(fixture.tls) as replacement:
+                fixture.offline.set()
+                address, port = replacement.server_address
+                run(*enable, "--proxy", f"{address}:{port}", "--tcp-only")
+                run("yapt", "run", "--", "/usr/bin/curl", "-q", "--proxy", "", "--noproxy", "*",
+                    "--fail", "--silent", "--max-time", "8", f"http://{V4}:43910")
+                require(("tcp", V4) in replacement.events, "TCP did not switch to the new proxy")
+                result = run(str(launcher), "dns", "switched.acceptance.test", capture_output=True)
+                require(result.stdout.strip() == V4 and ("doh", "switched.acceptance.test") in replacement.events,
+                        "DNS did not switch to the new proxy in TCP-only mode")
+                result = run(str(launcher), "udp", V4, check=False, capture_output=True)
+                require(result.returncode != 0 and ("udp", V4, 43911) not in replacement.events,
+                        "TCP-only mode let UDP through")
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")
-            print("Acceptance passed: TCP, UDP, IPv6, DNS, automatic startup setting, add/remove and fail-closed.")
+            print("Acceptance passed: TCP, UDP, IPv6, DNS, autostart, add/remove, proxy switching and fail-closed.")
         finally:
             run("sudo", "-n", "systemctl", "disable", "--now", "yapt-relay.service", check=False)
             run("sudo", "-n", "systemctl", "stop", "yapt-network.service", check=False)

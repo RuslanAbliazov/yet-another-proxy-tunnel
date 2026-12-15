@@ -25,12 +25,12 @@ def fetch(target):
             shutil.copyfileobj(response, archive)
         archive.seek(0)
         if hashlib.file_digest(archive, "sha256").hexdigest() != expected:
-            raise ValueError("SHA-256 архива sing-box не совпадает с опубликованным.")
+            raise ValueError("The sing-box archive failed SHA-256 verification.")
         archive.seek(0)
         with tarfile.open(fileobj=archive, mode="r:gz") as tar:
             info = tar.getmember(f"{asset}/sing-box")
             if not info.isfile():
-                raise ValueError("В архиве отсутствует исполняемый файл sing-box.")
+                raise ValueError("The archive does not contain a regular sing-box executable.")
             with tar.extractfile(info) as binary, target.open("xb") as output:
                 shutil.copyfileobj(binary, output)
 
@@ -39,4 +39,4 @@ if __name__ == "__main__":
     try:
         fetch(Path(sys.argv[1]))
     except (OSError, KeyError, ValueError, tarfile.TarError) as error:
-        sys.exit(f"yapt: не удалось получить sing-box: {error}")
+        sys.exit(f"yapt: could not download sing-box: {error}")

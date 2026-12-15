@@ -2,24 +2,21 @@
 set -euo pipefail
 
 source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-if (( EUID == 0 )); then
-    printf '%s\n' 'Запусти ./enable.sh как обычный пользователь. Скрипт сам вызовет sudo.' >&2
-    exit 1
-fi
-
 app=
 engine=
+proxy=
 install_args=()
 while (($#)); do
     case "$1" in
         --app|--sing-box|--proxy|--udp-relay|--dns|--dns-name|--dns-ca)
             if (($# < 2)) || [[ "$2" == --* ]]; then
-                printf 'Нужно значение для %s\n' "$1" >&2
+                printf '%s requires a value.\n' "$1" >&2
                 exit 2
             fi
             case "$1" in
                 --app) app=$2 ;;
                 --sing-box) engine=$2 ;;
+                --proxy) proxy=$2 ;;
                 *) install_args+=("$1" "$2") ;;
             esac
             shift 2
@@ -29,25 +26,34 @@ while (($#)); do
             shift
             ;;
         -h|--help)
-            printf '%s\n' 'Использование: ./enable.sh [--app ИМЯ] [--proxy IP:PORT] [--udp-relay IP:PORT | --tcp-only] [--sing-box /путь/к/файлу]'
+            printf '%s\n' 'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]'
             exit
             ;;
         *)
-            printf 'Неизвестный параметр: %s\n' "$1" >&2
+            printf 'Unknown option: %s\n' "$1" >&2
             exit 2
             ;;
     esac
 done
 
+if (( EUID == 0 )); then
+    printf '%s\n' 'Run ./enable.sh as your regular user. The installer will call sudo.' >&2
+    exit 1
+fi
+if [[ -z "$proxy" ]]; then
+    printf '%s\n' 'Specify a SOCKS5 endpoint with --proxy IP:PORT. See ./enable.sh --help.' >&2
+    exit 2
+fi
+
 # Check dependencies before downloading or touching the system.
 for dependency in /usr/bin/python3 /usr/bin/sudo /usr/bin/systemctl /usr/sbin/ip /usr/sbin/nft /usr/sbin/visudo; do
     if [[ ! -x "$dependency" ]]; then
-        printf 'Нет %s. См. раздел «Зависимости» в README.\n' "$dependency" >&2
+        printf 'Missing %s. See Requirements in the README.\n' "$dependency" >&2
         exit 1
     fi
 done
 if ! /usr/bin/systemctl show --property=Version --value >/dev/null; then
-    printf '%s\n' 'systemd недоступен. Проверь [boot] systemd=true в /etc/wsl.conf и перезапусти WSL.' >&2
+    printf '%s\n' 'systemd is unavailable. On WSL, set systemd=true under [boot] in /etc/wsl.conf and restart WSL.' >&2
     exit 1
 fi
 
@@ -64,7 +70,7 @@ if [[ -z "$engine" ]]; then
 fi
 
 sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install \
-    --engine "$engine" --units "$source_dir/units" "${install_args[@]}"
+    --engine "$engine" --units "$source_dir/units" --proxy "$proxy" "${install_args[@]}"
 
 # Install the launcher before starting the services. A failed start must leave
 # a registered command pointing at a launcher which refuses direct access.
