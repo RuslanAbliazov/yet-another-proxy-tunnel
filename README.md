@@ -5,7 +5,7 @@
 
 Send selected Linux commands through an existing SOCKS5 proxy, even if they have no proxy settings. `yapt` starts each command and its child processes in an isolated network. Its systemd services start at boot. If the relay or SOCKS5 listener goes down, the application has no direct route to the internet.
 
-[Requirements](#requirements) · [Quick start](#quick-start) · [Add or remove an app](#add-or-remove-an-app) · [Change or disable the proxy](#change-or-disable-the-proxy) · [Update](#update) · [Limits and troubleshooting](#limits-and-troubleshooting)
+[Requirements](#requirements) · [Quick start](#quick-start) · [Commands and scripts](#commands-and-scripts) · [Add or remove an app](#add-or-remove-an-app) · [Change or disable the proxy](#change-or-disable-the-proxy) · [Update](#update) · [Limits and troubleshooting](#limits-and-troubleshooting)
 
 ## Requirements
 
@@ -31,7 +31,7 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
    python3 --version
    ```
 
-3. Start your SOCKS5 server and note its IP and port. Use `127.0.0.1` if it runs inside the same Linux system. If it runs on Windows and [WSL uses NAT](https://learn.microsoft.com/en-us/windows/wsl/networking#default-networking-mode-nat), use the gateway shown by `ip -4 route show default`. Allow WSL to reach the Windows listener and enable UDP in the proxy if you use it.
+3. Start your SOCKS5 server and note its IP and port. Use `127.0.0.1` if it runs inside the same Linux system. For a Windows proxy with WSL2 in NAT mode, use the address after `via` in the output of `ip -4 route show default`. If WSL cannot connect, check that the proxy listens on that Windows address and that Windows Firewall permits that port from WSL. Enable UDP on the proxy for the default mode. [Microsoft's WSL networking guide](https://learn.microsoft.com/en-us/windows/wsl/networking#connecting-via-remote-ip-addresses)
 4. Confirm a TCP request works through the listener. Replace the example address with yours. The installer will check UDP negotiation separately.
 
    ```bash
@@ -41,6 +41,8 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
 </details>
 
 ## Quick start
+
+Run the `.sh` scripts from the repository directory. `./enable.sh` uses `sudo` to install `/usr/local/bin/yapt` and its manual, then enables and starts the systemd services. After installation, run `yapt` from any directory to manage or launch apps.
 
 Clone the repository and run the installer as your regular user. Replace the example address with your SOCKS5 endpoint.
 
@@ -52,13 +54,43 @@ command -v yapt
 ./check.sh
 ```
 
-`enable.sh` uses `sudo` to install `/usr/local/bin/yapt` and set up and start the systemd services. The command becomes available during installation. Cloning the repository only downloads the source files. On first install the script verifies the SHA-256 of its pinned [sing-box](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9) download.
+On first install the script verifies the SHA-256 of its pinned sing-box download. [sing-box release](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)
 
 The default mode sends TCP, UDP and DNS through SOCKS5. For a proxy that supports only TCP, add `--tcp-only` to block other UDP traffic and keep DNS over HTTPS working. If SOCKS5 reports a different UDP relay, verify its address and specify `--udp-relay IP:PORT`. An IPv6 endpoint uses `[IP]:PORT`.
 
-`./check.sh` runs `curl` inside the isolated network and shows the public IPv4. Pass an expected exit IP as its argument to compare. For UDP it checks relay negotiation.
+## Commands and scripts
 
-Run `man yapt` for the installed [command reference](man/yapt.1).
+| `yapt` command | What it does |
+| --- | --- |
+| `yapt add NAME [EXECUTABLE]` | Register a launcher in `~/.local/bin`. Omit the executable path to find the program in `PATH`. |
+| `yapt remove NAME` | Unregister one app and restore its normal launch. Other registered apps stay protected. |
+| `yapt repair NAME` | Restore a launcher replaced by an app update and save the replaced file alongside it. |
+| `yapt list` | List registrations and check that each command resolves to its launcher. |
+| `yapt run -- COMMAND [ARG...]` | Run a command once through the proxy without registering it. |
+| `yapt doctor` | Show the SOCKS5 address and UDP mode, then check both services and the SOCKS5 handshake. |
+
+| Repository script | What it does |
+| --- | --- |
+| `./enable.sh --proxy IP:PORT [--app NAME]` | Install or enable protection with the given proxy. Rerun to change the proxy. Use `--app NAME` to register an app during setup. |
+| `./enable.sh --update` | Update the installed command, services, and manual from this checkout. Keep the saved settings and registrations. |
+| `./check.sh [EXPECTED_IPV4]` | Run `yapt doctor` and `yapt list`, then print the public IPv4 from an isolated HTTPS request. Supply an expected IP to compare. |
+| `./disable.sh [NAME]` | Stop protection and turn off autostart. Keep `yapt`, proxy settings and registered launchers. Pass a name to also unregister that app. |
+
+The full command reference is available via `man yapt`. [Manual source](man/yapt.1)
+
+<details>
+<summary>Check UDP delivery or a separate UDP relay</summary>
+
+`yapt doctor` and `./check.sh` check UDP negotiation when UDP is enabled. If they report `SOCKS5 returned UDP relay …`, the message gives the address the proxy advertised. Confirm it in your proxy settings before rerunning `./enable.sh --proxy IP:PORT --udp-relay RELAY_IP:RELAY_PORT`.
+
+Run this test with protection on and UDP enabled. To leave TCP-only mode, rerun `./enable.sh` with your proxy address and omit `--tcp-only`. The test queries Quad9 on UDP port `9953` because `yapt` redirects DNS on port `53` to DoH. A DNS reply confirms a UDP round trip to that endpoint. [Quad9 service ports](https://docs.quad9.net/services/#alternate-ports)
+
+```bash
+sudo apt install dnsutils
+yapt run -- dig -r @9.9.9.9 -p 9953 example.com. A +notcp +ignore +time=5 +tries=1
+```
+
+</details>
 
 ## Add or remove an app
 
@@ -90,7 +122,7 @@ yapt list
 ./check.sh
 ```
 
-Run `./disable.sh` to stop the services and turn off autostart. Registered commands refuse to launch while protection is off. `./disable.sh curl` additionally unregisters `curl` and restores its ordinary launch. To turn protection back on, rerun `./enable.sh` with your proxy address.
+After `./disable.sh`, registered commands refuse to launch until protection is enabled again. `yapt doctor` prints the saved endpoint and UDP mode even while the services are off. To turn protection back on, rerun `./enable.sh` with your proxy address and any custom proxy options.
 
 ## Update
 
