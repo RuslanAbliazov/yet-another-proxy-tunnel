@@ -198,11 +198,13 @@ if sys.argv[1] == "marker":
     Path(sys.argv[2]).touch()
 elif sys.argv[1] == "unix":
     try:
-        socket.socket(socket.AF_UNIX)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(3)
+            client.connect(sys.argv[2])
     except OSError as err:
-        assert err.errno == errno.EAFNOSUPPORT, err
+        assert err.errno in (errno.EAFNOSUPPORT, errno.EACCES, errno.EPERM), err
     else:
-        raise RuntimeError("Host UNIX socket was available")
+        raise RuntimeError("Host UNIX socket was reachable")
 elif sys.argv[1] == "netlink":
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE):
         pass
@@ -276,37 +278,6 @@ def fixture_context(directory):
     return SocksFixture(tls), cert
 
 
-def exercise_codex(directory, launcher):
-    binary = directory / "codex"
-    binary.write_text("""#!/usr/bin/python3
-import json
-import sys
-if sys.argv[1:] == ["--help"]:
-    print("  --no-daemon  Use the embedded server")
-else:
-    print(json.dumps(sys.argv[1:]))
-""")
-    binary.chmod(0o755)
-    expected = ["--no-daemon", "resume", "--last"]
-    require(not os.path.lexists(launcher), f"{launcher} already exists")
-    run("yapt", "add", "codex")
-    try:
-        result = run(str(launcher), "resume", "--last", capture_output=True)
-        require(json.loads(result.stdout) == expected, "Registered Codex did not select its embedded server")
-        result = run("yapt", "run", "--", "codex", "resume", "--last", capture_output=True)
-        require(json.loads(result.stdout) == expected, "One-off Codex did not select its embedded server")
-        result = run(
-            "/usr/bin/bash", "--noprofile", "--norc", "-c",
-            'set -e; hash -p "$1" codex; yapt remove codex; hash -r; command -v codex; codex resume --last',
-            "bash", str(launcher), capture_output=True,
-        )
-        reported_path, plain_arguments = result.stdout.splitlines()[-2:]
-        require(reported_path == str(binary) and json.loads(plain_arguments) == ["resume", "--last"],
-                "Removing Codex did not restore the ordinary launch after refreshing the shell cache")
-    finally:
-        run("yapt", "remove", "codex", check=False)
-
-
 def exercise(directory, engine):
     binary = directory / APP
     binary.write_text(CLIENT)
@@ -350,10 +321,13 @@ def exercise(directory, engine):
             require(all(("tcp", address) in fixture.events and
                         all(("udp", address, port) in fixture.events for port in (443, 43911))
                         for address in (V4, V6)), "Fixture did not observe both IP families and protocols")
-            run(str(launcher), "unix")
+            host_socket = directory / "host.sock"
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(host_socket))
+                listener.listen()
+                run(str(launcher), "unix", str(host_socket))
             run(str(launcher), "netlink")
             run("yapt", "run", "--", "/usr/sbin/ip", "link", "show", "dev", "lo")
-            exercise_codex(directory, launcher.with_name("codex"))
             with host_traps() as (tcp, udp):
                 with subprocess.Popen([str(launcher), "hold"], text=True, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE) as held:
@@ -410,7 +384,7 @@ def exercise(directory, engine):
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")
-            print("Acceptance passed: TCP, UDP, IPv6, DNS, app registration, Codex launch/removal, "
+            print("Acceptance passed: TCP, UDP, IPv6, DNS, host socket isolation, app registration, "
                   "proxy switching, updating and fail-closed.")
         finally:
             run("sudo", "-n", "systemctl", "disable", "--now", "yapt-relay.service", check=False)

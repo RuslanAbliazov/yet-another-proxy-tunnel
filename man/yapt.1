@@ -33,6 +33,11 @@ Protection applies to a registered launcher or
 .BR "yapt run" .
 Starting protection leaves existing processes in their current networks.
 Calling the original executable by path bypasses its launcher.
+.PP
+With Landlock ABI 9 or newer, protected processes can connect to UNIX
+sockets within the same isolated launch and its child processes.
+Connections to UNIX sockets outside that group are blocked.
+On older kernels, creation of ordinary UNIX sockets is blocked.
 .SH COMMANDS
 .TP
 .BI "add " name " [" executable ]

@@ -1,12 +1,11 @@
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from network import Endpoint, Error, Settings, probe, render_engine, render_firewall
-from yapt import Registry, codex_arguments
+from yapt import Registry
 
 
 class FakeSocket:
@@ -171,35 +170,6 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(Error, "PATH"):
                 self.registry.add("sample-client")
         self.assertFalse((self.bin / "sample-client").exists())
-
-
-class CodexArgumentsTests(unittest.TestCase):
-    def test_supported_launch_adds_flag_and_preserves_all_arguments(self):
-        for executable in ("/bin/codex", "/home/user/.local/bin/.yapt-original-codex"):
-            with self.subTest(executable=executable), patch("yapt.subprocess.run") as run:
-                run.return_value = subprocess.CompletedProcess([], 0, b"  --no-daemon  Use the embedded server\n")
-                arguments = ["resume", "--last", "example with spaces"]
-                self.assertEqual(codex_arguments(executable, arguments, {}),
-                                 ["--no-daemon", *arguments])
-                self.assertEqual(run.call_args.args[0], [executable, "--help"])
-
-    def test_older_codex_keeps_its_arguments(self):
-        with patch("yapt.subprocess.run") as run:
-            run.return_value = subprocess.CompletedProcess([], 0, b"Usage: codex\n")
-            self.assertEqual(codex_arguments("/bin/codex", [], {}), [])
-
-    def test_explicit_modes_and_other_programs_skip_detection(self):
-        with patch("yapt.subprocess.run") as run:
-            for executable, arguments in (
-                ("/bin/codex", ["resume", "--no-daemon"]),
-                ("/bin/codex", ["--remote=wss://example.com"]),
-                ("/bin/codex", ["--remote", "ws://127.0.0.1:9000"]),
-                ("/bin/codex", ["agents"]),
-                ("/bin/codex", ["--help"]),
-                ("/usr/bin/curl", ["https://example.com"]),
-            ):
-                self.assertEqual(codex_arguments(executable, arguments, {}), arguments)
-            run.assert_not_called()
 
 
 if __name__ == "__main__":

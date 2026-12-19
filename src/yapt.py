@@ -254,8 +254,44 @@ def root_up():
     configure_network(settings, uid)
 
 
+def restrict_unix_sockets(resolve_syscall):
+    """Allow only UNIX sockets created in this Landlock domain or its children."""
+    create_ruleset = resolve_syscall(b"landlock_create_ruleset")
+    restrict_self = resolve_syscall(b"landlock_restrict_self")
+    if min(create_ruleset, restrict_self) < 0:
+        return False
+
+    syscall = ctypes.CDLL(None).syscall
+    syscall.argtypes = [ctypes.c_long]
+    syscall.restype = ctypes.c_long
+    landlock_create_ruleset_version = 1
+    abi = syscall(create_ruleset, ctypes.c_void_p(), ctypes.c_size_t(0),
+                  ctypes.c_uint(landlock_create_ruleset_version))
+    if abi < 9:  # Required for pathname UNIX socket resolution.
+        return False
+
+    class Ruleset(ctypes.Structure):
+        _fields_ = [
+            ("handled_access_fs", ctypes.c_uint64),
+            ("handled_access_net", ctypes.c_uint64),
+            ("scoped", ctypes.c_uint64),
+        ]
+
+    rules = Ruleset(
+        handled_access_fs=1 << 16,  # LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+        scoped=1 << 0,  # LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+    )
+    fd = syscall(create_ruleset, ctypes.byref(rules), ctypes.c_size_t(ctypes.sizeof(rules)), ctypes.c_uint(0))
+    if fd < 0:
+        return False
+    try:
+        return syscall(restrict_self, ctypes.c_int(fd), ctypes.c_uint(0)) == 0
+    finally:
+        os.close(fd)
+
+
 def install_socket_filter():
-    """Allow IP sockets and routing queries within the network namespace."""
+    """Allow IP sockets, routing queries and UNIX sockets restricted by Landlock."""
     sec = ctypes.CDLL("libseccomp.so.2")
     sec.seccomp_init.argtypes = [ctypes.c_uint32]
     sec.seccomp_init.restype = ctypes.c_void_p
@@ -277,6 +313,8 @@ def install_socket_filter():
     allow_families = {socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK}
     fail = 0x00050000 | errno.EAFNOSUPPORT  # SCMP_ACT_ERRNO
     try:
+        if restrict_unix_sockets(sec.seccomp_syscall_resolve_name):
+            allow_families.add(socket.AF_UNIX)
         sock = sec.seccomp_syscall_resolve_name(b"socket")
         for family in range(64):
             if family not in allow_families:
@@ -302,32 +340,6 @@ def install_socket_filter():
             raise Error("Could not apply the seccomp filter.")
     finally:
         sec.seccomp_release(ctx)
-
-
-def codex_arguments(executable, arguments, env):
-    if Path(executable).name not in {"codex", ".yapt-original-codex"}:
-        return arguments
-
-    options = arguments[:arguments.index("--")] if "--" in arguments else arguments
-    if options[:1] == ["agents"] or any(
-        option in {"--no-daemon", "--remote", "--help", "-h", "--version", "-V"}
-        or option.startswith("--remote=")
-        for option in options
-    ):
-        return arguments
-
-    # Detect support after dropping privileges and entering the isolation
-    # policy. Older Codex releases can keep using their original arguments.
-    try:
-        help_result = subprocess.run(
-            [executable, "--help"], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return arguments
-    if help_result.returncode == 0 and re.search(rb"(?m)^[ \t]+--no-daemon(?:\s|$)", help_result.stdout):
-        return ["--no-daemon", *arguments]
-    return arguments
 
 
 def worker(args):
@@ -356,7 +368,7 @@ def worker(args):
            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
            and not key.startswith(("SUDO_", "WSL_INTEROP"))}
     env.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name, PATH=args[0])
-    os.execve(args[1], [args[1], *codex_arguments(args[1], args[2:], env)], env)
+    os.execve(args[1], args[1:], env)
 
 
 def enter(args):
