@@ -141,6 +141,7 @@ yapt list
 - Protection applies when you use a registered launcher or `yapt run`. An explicit path to the original binary, an already running program, and Windows applications use their own network paths.
 - External TCP and enabled UDP go to SOCKS5. The firewall blocks other external traffic. DNS uses Cloudflare DoH by default. Your SOCKS5 server controls the public exit and any upstream routing or fallback.
 - Apps that require host Unix sockets, D-Bus, desktop keyrings or WSL interop may be incompatible. The setup installs privileged system services for one Linux user and assumes the host and its firewall administration are trusted.
+- Isolated Codex CLI versions that support `--no-daemon` use their embedded app server when launched through `yapt`. The shared Unix-socket daemon stays outside the isolation. Remote WebSocket options are passed through.
 - For a stopped service, run `yapt doctor` or `sudo journalctl -u yapt-network -u yapt-relay -n 100 --no-pager`. After an external app update, check `yapt list` and use `yapt repair NAME` if the update replaced a launcher.
 
 The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).

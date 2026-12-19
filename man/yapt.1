@@ -53,6 +53,9 @@ and open a new shell or clear its command cache.
 .BI "remove " name
 Unregister the launcher and restore the original command lookup.
 Processes that were launched before removal stay in the isolated network.
+If your shell cached the launcher path, run
+.B hash \-r
+or open a new terminal.
 .TP
 .BI "repair " name
 Restore a registered launcher after an external update replaces it.

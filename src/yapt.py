@@ -120,13 +120,22 @@ class Registry:
         with self.locked():
             if not entry.exists():
                 return
-            if not self.is_launcher(target, original):
-                raise Error(f"Launcher {target} changed. Run yapt repair {name} first.")
-            if json.loads(entry.read_text())["restore_original"]:
+            restore_original = json.loads(entry.read_text())["restore_original"]
+            if os.path.lexists(target) and not self.is_launcher(target, original):
+                # An external installer replaced our launcher. Keep the new entry point.
+                if restore_original and os.path.lexists(original):
+                    backup = target.with_name(f".yapt-saved-{name}-{time.time_ns()}")
+                    os.replace(original, backup)
+                    print(f"Saved the original executable at {backup}.")
+                else:
+                    original.unlink(missing_ok=True)
+            elif restore_original:
+                if not os.path.lexists(original):
+                    raise Error(f"Cannot restore {target}: backup {original} is missing.")
                 os.replace(original, target)
             else:
-                target.unlink()
-                original.unlink()
+                target.unlink(missing_ok=True)
+                original.unlink(missing_ok=True)
             entry.unlink()
 
     def repair(self, name):
@@ -246,7 +255,7 @@ def root_up():
 
 
 def install_socket_filter():
-    """Limit application sockets to IP, including programs using direct syscalls."""
+    """Allow IP sockets and routing queries within the network namespace."""
     sec = ctypes.CDLL("libseccomp.so.2")
     sec.seccomp_init.argtypes = [ctypes.c_uint32]
     sec.seccomp_init.restype = ctypes.c_void_p
@@ -265,7 +274,7 @@ def install_socket_filter():
     ctx = sec.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
     if not ctx:
         raise Error("Could not create the seccomp filter.")
-    allow_families = {socket.AF_INET, socket.AF_INET6}
+    allow_families = {socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK}
     fail = 0x00050000 | errno.EAFNOSUPPORT  # SCMP_ACT_ERRNO
     try:
         sock = sec.seccomp_syscall_resolve_name(b"socket")
@@ -274,6 +283,14 @@ def install_socket_filter():
                 comparison = Comparison(0, 4, family, 0)  # SCMP_CMP_EQ
                 if sec.seccomp_rule_add_array(ctx, fail, sock, 1, ctypes.byref(comparison)):
                     raise Error("Could not restrict socket address families.")
+        # Bubblewrap needs NETLINK_ROUTE to configure loopback in its own new
+        # network namespace. Deny the other netlink protocols.
+        routing_only = (Comparison * 2)(
+            Comparison(0, 4, socket.AF_NETLINK, 0),  # SCMP_CMP_EQ
+            Comparison(2, 1, socket.NETLINK_ROUTE, 0),  # SCMP_CMP_NE
+        )
+        if sec.seccomp_rule_add_array(ctx, fail, sock, len(routing_only), routing_only):
+            raise Error("Could not restrict netlink protocols.")
         high = Comparison(0, 5, 64, 0)  # SCMP_CMP_GE
         if sec.seccomp_rule_add_array(ctx, fail, sock, 1, ctypes.byref(high)):
             raise Error("Could not restrict socket address families.")
@@ -285,6 +302,32 @@ def install_socket_filter():
             raise Error("Could not apply the seccomp filter.")
     finally:
         sec.seccomp_release(ctx)
+
+
+def codex_arguments(executable, arguments, env):
+    if Path(executable).name not in {"codex", ".yapt-original-codex"}:
+        return arguments
+
+    options = arguments[:arguments.index("--")] if "--" in arguments else arguments
+    if options[:1] == ["agents"] or any(
+        option in {"--no-daemon", "--remote", "--help", "-h", "--version", "-V"}
+        or option.startswith("--remote=")
+        for option in options
+    ):
+        return arguments
+
+    # Detect support after dropping privileges and entering the isolation
+    # policy. Older Codex releases can keep using their original arguments.
+    try:
+        help_result = subprocess.run(
+            [executable, "--help"], env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return arguments
+    if help_result.returncode == 0 and re.search(rb"(?m)^[ \t]+--no-daemon(?:\s|$)", help_result.stdout):
+        return ["--no-daemon", *arguments]
+    return arguments
 
 
 def worker(args):
@@ -313,7 +356,7 @@ def worker(args):
            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
            and not key.startswith(("SUDO_", "WSL_INTEROP"))}
     env.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name, PATH=args[0])
-    os.execve(args[1], args[1:], env)
+    os.execve(args[1], [args[1], *codex_arguments(args[1], args[2:], env)], env)
 
 
 def enter(args):
@@ -439,9 +482,17 @@ def main(argv):
     if args.action == "add":
         registry.add(args.name, args.executable)
         print(f"Registered {args.name}. Check the command in a new terminal.")
+    elif args.action == "remove":
+        registry.remove(args.name)
+        resolved = shutil.which(args.name)
+        if resolved:
+            print(f"{args.name}: normal launch resolves to {resolved}.")
+        else:
+            print(f"{args.name}: no executable on PATH after removal.")
+        print("Run hash -r or open a new terminal to refresh your shell's command lookup.")
     else:
-        getattr(registry, args.action)(args.name)
-        print(f"{args.name}: {args.action} complete.")
+        registry.repair(args.name)
+        print(f"{args.name}: launcher repaired.")
 
 
 if __name__ == "__main__":
