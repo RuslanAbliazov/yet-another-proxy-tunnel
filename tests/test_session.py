@@ -57,7 +57,7 @@ class SessionTests(unittest.TestCase):
             with self.subTest(data=data), patch("session.socket.socket"), \
                     patch("session.peer_uid", return_value=0), \
                     patch("session.socket.recv_fds", return_value=(data, [111], flags, None)), \
-                    patch("session.os.close") as close, patch("session.os.setns") as join:
+                    patch("session.os.close") as close, patch("session.setns") as join:
                 with self.assertRaises(yapt.Error):
                     session.join(user)
                 join.assert_not_called()
@@ -67,9 +67,9 @@ class SessionTests(unittest.TestCase):
         user = pwd.getpwuid(os.getuid())
         with patch("session.socket.socket"), patch("session.peer_uid", return_value=0), \
                 patch("session.socket.recv_fds", return_value=(str(user.pw_uid).encode(), [123], 0, None)), \
-                patch("session.os.close") as close, patch("session.os.setns") as join:
+                patch("session.os.close") as close, patch("session.setns") as join:
             session.join(user)
-        join.assert_called_once_with(123, os.CLONE_NEWNET | os.CLONE_NEWNS | os.CLONE_NEWPID | os.CLONE_NEWIPC)
+        join.assert_called_once_with(123, session.NEWNET | session.NEWNS | session.NEWPID | session.NEWIPC)
         close.assert_called_once_with(123)
 
     def test_refuse_non_root_manager(self):

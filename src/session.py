@@ -18,6 +18,30 @@ import time
 
 from network import CONFIG, RUNTIME, ROOT_PATH, Error, command
 
+# Linux UAPI values from linux/sched.h. Python added the wrappers and
+# constants in 3.12. Ubuntu 22.04 ships Python 3.10 and glibc with both calls.
+NEWNS = 0x00020000
+NEWIPC = 0x08000000
+NEWPID = 0x20000000
+NEWNET = 0x40000000
+
+
+def setns(fd, flags):
+    if hasattr(os, "setns"):
+        return os.setns(fd, flags)
+    if ctypes.CDLL(None, use_errno=True).setns(fd, flags):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def unshare(flags):
+    if hasattr(os, "unshare"):
+        return os.unshare(flags)
+    if ctypes.CDLL(None, use_errno=True).unshare(flags):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
 VIEW = RUNTIME / "view"
 CONTROL = RUNTIME / "session.sock"
 OWNER = CONFIG / "session.uid"
@@ -131,14 +155,14 @@ def serve():
     if uid <= 0:
         raise Error("Shared mode requires a regular installation user.")
     user = pwd.getpwuid(uid)
-    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWIPC)
+    unshare(NEWNS | NEWIPC)
     command(MOUNT, "--make-rprivate", "/")
     mount_private_files(user)
     children = []
     init = None
     try:
         start_mirrors(user, children)
-        os.unshare(os.CLONE_NEWPID)
+        unshare(NEWPID)
         read, write = os.pipe()
         init = os.fork()
         if init == 0:
@@ -200,7 +224,7 @@ def join(user):
             if (data != str(user.pw_uid).encode() or len(fds) != 1
                     or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)):
                 raise Error("Session does not belong to the invoking user.")
-            os.setns(fds[0], os.CLONE_NEWNET | os.CLONE_NEWNS | os.CLONE_NEWPID | os.CLONE_NEWIPC)
+            setns(fds[0], NEWNET | NEWNS | NEWPID | NEWIPC)
         finally:
             for fd in fds:
                 os.close(fd)

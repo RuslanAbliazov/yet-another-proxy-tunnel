@@ -180,8 +180,8 @@ def root_install(args):
     user = invoking_user()
     if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9-]*", user.pw_name):
         raise Error("The current username cannot be used in the launcher sudo rule.")
-    if not hasattr(os, "setns"):
-        raise Error("YAPT requires Python 3.12+ with os.setns.")
+    if sys.version_info < (3, 10):
+        raise Error("YAPT requires Python 3.10 or newer.")
     if args.update:
         if not all(path.is_file() for path in (MAIN, ENGINE, CONFIG / "settings.json")):
             raise Error("No existing installation to update. Run ./enable.sh --proxy IP:PORT first.")
@@ -476,7 +476,7 @@ def enter(args):
         return
     descriptor = os.open(f"/run/netns/{NS}", os.O_RDONLY | os.O_CLOEXEC)
     try:
-        os.setns(descriptor, os.CLONE_NEWNET)
+        session.setns(descriptor, session.NEWNET)
     finally:
         os.close(descriptor)
     os.execv("/usr/bin/unshare", [
