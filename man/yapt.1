@@ -1,4 +1,4 @@
-.TH YAPT 1 "2026-12-15" "Yet Another Proxy Tunnel" "User Commands"
+.TH YAPT 1 "2026-12-21" "Yet Another Proxy Tunnel" "User Commands"
 .SH NAME
 yapt \- run selected Linux commands through a SOCKS5 proxy
 .SH SYNOPSIS
@@ -34,10 +34,30 @@ Protection applies to a registered launcher or
 Starting protection leaves existing processes in their current networks.
 Calling the original executable by path bypasses its launcher.
 .PP
-With Landlock ABI 9 or newer, protected processes can connect to UNIX
+By default, with Landlock ABI 9 or newer, processes can connect to UNIX
 sockets within the same isolated launch and its child processes.
 Connections to UNIX sockets outside that group are blocked.
 On older kernels, creation of ordinary UNIX sockets is blocked.
+.SH SHARED ENVIRONMENT
+Use
+.B ./enable.sh \-\-proxy IP:PORT \-\-shared
+to share local servers between protected invocations.
+This mode requires bindfs, working FUSE mounts, and PID and IPC namespaces.
+It works without Landlock ABI 9.
+The first command starts yapt-session.service.
+Protected applications share processes, IPC, loopback, a private /tmp,
+and a private runtime directory. Detached servers can outlive the client.
+The protected HOME persists under
+.IR ~/.local/share/yapt/home .
+Applications may need a separate login.
+Standard directories such as /home and /usr use bindfs mirrors.
+Changes to files affect the originals. FUSE can affect locking and file watchers.
+Host files under /tmp and custom top-level directories may be unavailable.
+.PP
+Stop all shared programs with
+.B sudo systemctl stop yapt-session.service .
+Updates, reconfiguration and disabling also terminate shared processes.
+Use \-\-shared again when changing the proxy to keep this mode.
 .SH COMMANDS
 .TP
 .BI "add " name " [" executable ]
@@ -81,6 +101,7 @@ Use a command name or an absolute executable path.
 Show the configured SOCKS5 endpoint and UDP mode, then check the
 services and proxy response.
 With UDP enabled, this checks SOCKS5 UDP negotiation.
+Also report the application environment and UNIX socket policy.
 .SH INSTALLATION AND UPDATES
 Run the following scripts from the repository as a regular user.
 They invoke
@@ -101,7 +122,7 @@ Enclose IPv6 addresses in brackets.
 .B "./enable.sh \-\-update"
 After pulling source changes, update the installed command, services and
 manual.
-Proxy settings, registrations and autostart are preserved.
+Proxy settings, application mode, registrations and autostart are preserved.
 Running services restart.
 .TP
 .B ./disable.sh
@@ -128,6 +149,9 @@ Launchers and registration records for the installation user.
 .TP
 .IR yapt-network.service ", " yapt-relay.service
 Systemd units for the isolated network and relay.
+.TP
+.I yapt-session.service
+On-demand shared environment for the installation user.
 .SH EXAMPLES
 .EX
 yapt run \-\- curl \-I https://example.com/

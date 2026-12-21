@@ -22,7 +22,7 @@ while (($#)); do
             esac
             shift 2
             ;;
-        --tcp-only)
+        --tcp-only|--shared)
             install_args+=("$1")
             shift
             ;;
@@ -32,7 +32,7 @@ while (($#)); do
             ;;
         -h|--help)
             printf '%s\n' \
-                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
+                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--shared] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
                 '       ./enable.sh --update'
             exit
             ;;

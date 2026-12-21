@@ -24,7 +24,10 @@ def fetch(target):
         with urlopen(url, timeout=30) as response:
             shutil.copyfileobj(response, archive)
         archive.seek(0)
-        if hashlib.file_digest(archive, "sha256").hexdigest() != expected:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != expected:
             raise ValueError("The sing-box archive failed SHA-256 verification.")
         archive.seek(0)
         with tarfile.open(fileobj=archive, mode="r:gz") as tar:

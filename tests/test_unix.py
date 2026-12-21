@@ -44,6 +44,13 @@ def check_socket_policy(directory, force_seccomp):
         print("UNIX socket creation blocked by seccomp")
         return
 
+    # Socket confinement must not change ordinary filesystem semantics.
+    staging = Path(directory) / "staging"
+    staging.mkdir()
+    current = Path(directory) / "current"
+    (staging / "current").symlink_to("release")
+    os.replace(staging / "current", current)
+    os.link(current, staging / "copy", follow_symlinks=False)
     for kind, address in host_addresses(directory):
         with socket.socket(socket.AF_UNIX, kind) as client:
             client.settimeout(2)
