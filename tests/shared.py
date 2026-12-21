@@ -4,8 +4,8 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
-import tempfile
 import sys
+import tempfile
 
 # This is also the test program copied into the user's home. Its server
 # detaches completely, so the first launcher must exit before the second runs.
@@ -78,7 +78,6 @@ def app():
 def exercise_shared(run, enable, fixture, v4, payload):
     from contextlib import ExitStack
     import select
-    from pathlib import Path
 
     home = Path.home()
     with tempfile.TemporaryDirectory(prefix="yapt-ipc-", dir=home) as temp, ExitStack() as stack:
@@ -141,6 +140,9 @@ def exercise_shared(run, enable, fixture, v4, payload):
                 fixture.offline.clear()
                 held.stdin.close()
                 held.wait(timeout=12)
+        if os.environ.get("YAPT_TEST_CLI"):
+            from cli_smoke import check_cli
+            check_cli(run, work)
         run(str(Path(enable[0]).with_name("disable.sh")))
         assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
         run(*enable, "--proxy", proxy, "--shared")

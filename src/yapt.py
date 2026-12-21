@@ -399,10 +399,22 @@ def launch(args, user, *, shared_cwd=None):
            and not key.startswith(("SUDO_", "WSL_INTEROP"))}
     env.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name, PATH=args[0])
     if shared_cwd is not None:
-        os.chdir(shared_cwd)
+        try:
+            os.chdir(shared_cwd)
+        except FileNotFoundError as exc:
+            raise Error(f"Working directory {shared_cwd} is outside the shared view.") from exc
         runtime = Path("/run/user") / str(user.pw_uid)
-        env.update(XDG_RUNTIME_DIR=str(runtime), TMPDIR="/tmp")
-        env["PATH"] = nested_path(Path(user.pw_dir) / ".local/bin", runtime, args[0])
+        host = Path(user.pw_dir)
+        # Keep configuration, PID files and locks separate from host services.
+        # This is a persistent settings directory, not a private file vault.
+        home = host / ".local/share/yapt/home"
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if home.is_symlink() or home.stat().st_uid != user.pw_uid or home.stat().st_mode & 0o077:
+            raise Error(f"Expected a private, user-owned directory at {home}.")
+        env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), TMPDIR="/tmp",
+                   XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
+                   XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
+        env["PATH"] = nested_path(host / ".local/bin", runtime, args[0])
     os.execve(args[1], args[1:], env)
 
 
