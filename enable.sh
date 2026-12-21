@@ -22,7 +22,7 @@ while (($#)); do
             esac
             shift 2
             ;;
-        --tcp-only|--shared)
+        --tcp-only|--udp|--shared|--per-launch)
             install_args+=("$1")
             shift
             ;;
@@ -32,7 +32,7 @@ while (($#)); do
             ;;
         -h|--help)
             printf '%s\n' \
-                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--shared] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
+                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--shared | --per-launch] [--udp | --udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
                 '       ./enable.sh --update'
             exit
             ;;
@@ -96,5 +96,5 @@ sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install \
 if [[ -n "$app" ]]; then
     /usr/local/bin/yapt add "$app"
 fi
-sudo -- /usr/bin/systemctl enable --now yapt-relay.service
+sudo -- /usr/bin/flock /run/yapt-admin.lock /usr/bin/systemctl enable --now yapt-relay.service
 /usr/local/bin/yapt doctor

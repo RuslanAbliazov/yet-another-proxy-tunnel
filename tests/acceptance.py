@@ -383,6 +383,12 @@ def exercise(directory, engine):
                 result = run(str(launcher), "udp", V4, check=False, capture_output=True)
                 require(result.returncode != 0 and ("udp", V4, 43911) not in replacement.events,
                         "TCP-only mode let UDP through")
+                fixture.offline.clear()
+                run(str(ROOT / "enable.sh"), "--proxy", proxy)
+                require(json.loads(Path("/etc/yapt/settings.json").read_bytes()) ==
+                        {**json.loads(saved), "proxy": proxy}, "Address change reset TCP-only or custom DoH")
+                require(run(str(launcher), "udp", V4, check=False, capture_output=True).returncode != 0,
+                        "Switch enabled UDP on a TCP-only tunnel")
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")

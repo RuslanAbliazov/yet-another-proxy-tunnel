@@ -56,9 +56,25 @@ Host files under /tmp and custom top-level directories may be unavailable.
 .PP
 Stop all shared programs with
 .B sudo systemctl stop yapt-session.service .
-Updates, reconfiguration and disabling also terminate shared processes.
-Use \-\-shared again when changing the proxy to keep this mode.
+Updates, disabling and full reconfiguration can terminate shared processes.
+Changing just the proxy address keeps this mode and its processes.
+Use \-\-per\-launch to return to per-launch isolation.
 .SH COMMANDS
+.TP
+.B proxy status
+Show the saved endpoint, UDP policy, DNS address, mode and relay state.
+.TP
+.BI "proxy test [" IP:PORT ]
+Test SOCKS5 negotiation with a candidate or the current proxy.
+For UDP, also check the advertised relay. No settings change.
+.TP
+.BI "proxy set " IP:PORT
+Change the upstream of an active tunnel using sudo. The program checks the
+candidate and configuration before stopping the relay. Applications survive
+the switch but network connections are interrupted.
+If activation fails, inspect proxy status and run
+.B ./enable.sh \-\-proxy IP:PORT
+with the intended address to restore service.
 .TP
 .BI "add " name " [" executable ]
 Register a launcher in
@@ -110,8 +126,10 @@ when needed.
 .TP
 .BI "./enable.sh \-\-proxy " IP:PORT
 Install the command and start protection, or change the shared proxy.
-All registered launchers use the new proxy on their next invocation.
-Restart any isolated commands that were already running.
+An address-only change preserves DNS, the custom CA, UDP policy and application mode.
+Use \-\-udp to restore UDP on the proxy address. Distinct UDP endpoints
+are preserved until explicitly changed. When changing the DNS server,
+provide all required DNS options together.
 Use
 .B \-\-tcp\-only
 if the proxy lacks UDP support, or
