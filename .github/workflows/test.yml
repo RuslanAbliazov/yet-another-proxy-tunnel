@@ -18,7 +18,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nftables iproute2 libseccomp2 man-db openssl shellcheck bindfs
           sudo modprobe nft_tproxy
-            sudo modprobe fuse
+          sudo modprobe fuse
       - name: Static and unit tests
         run: |
           shellcheck enable.sh disable.sh check.sh

@@ -386,6 +386,7 @@ def exercise(directory, engine):
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")
+            fixture.offline.clear()
             exercise_shared(run, enable, fixture, V4, PAYLOAD)
             print("Acceptance passed: TCP, UDP, IPv6, DNS, host socket isolation, app registration, "
                   "proxy switching, updating and fail-closed.")

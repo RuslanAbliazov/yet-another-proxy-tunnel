@@ -320,6 +320,9 @@ def restrict_unix_sockets(resolve_syscall):
 
 def install_socket_filter(*, private_view=False):
     """Allow IP sockets, routing queries and UNIX sockets isolated by the filesystem or Landlock."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0):  # PR_SET_NO_NEW_PRIVS before Landlock
+        raise Error("Could not prevent privilege escalation.")
     sec = ctypes.CDLL("libseccomp.so.2")
     sec.seccomp_init.argtypes = [ctypes.c_uint32]
     sec.seccomp_init.restype = ctypes.c_void_p
@@ -390,9 +393,6 @@ def worker(args):
 def launch(args, user, *, shared_cwd=None):
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(38, 1, 0, 0, 0):  # PR_SET_NO_NEW_PRIVS
-        raise Error("Could not prevent privilege escalation.")
     install_socket_filter(private_view=shared_cwd is not None)
     env = {key: value for key, value in os.environ.items()
            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
@@ -411,21 +411,18 @@ def nested_path(directory, runtime, search):
     registry = Registry(directory)
     shadow = runtime / "bin"
     shadow.mkdir(mode=0o700, exist_ok=True)
-    names = set()
+    if shadow.is_symlink():
+        raise Error("Invalid private command directory.")
     for entry in directory.glob(".yapt-entry-*.json"):
         name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
         launcher, original, _ = registry.files(name)
         if registry.is_launcher(launcher, original) and original.is_file():
-            names.add(name)
             link = shadow / name
             try:
                 link.symlink_to(original)
             except FileExistsError:
                 if not link.is_symlink() or link.readlink() != original:
                     raise Error(f"Conflicting nested command: {name}.")
-    for link in shadow.iterdir():
-        if link.name not in names and link.is_symlink():
-            link.unlink(missing_ok=True)
     paths = search.split(os.pathsep)
     for index, path in enumerate(paths):
         if os.path.abspath(path) == str(directory):
