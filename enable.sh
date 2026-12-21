@@ -60,7 +60,7 @@ fi
 # A new launcher must win command lookup before the application is installed.
 if [[ -n "$app" && ! -e "$HOME/.local/bin/.yapt-entry-$app.json" &&
       ":${PATH}:" != *":$HOME/.local/share/yapt/bin:"* ]]; then
-    printf '%s\n' 'Put $HOME/.local/share/yapt/bin first in PATH before using --app.' >&2
+    printf '%s\n' 'Put ~/.local/share/yapt/bin first in PATH before using --app.' >&2
     exit 2
 fi
 
