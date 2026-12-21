@@ -47,6 +47,7 @@ CONTROL = RUNTIME / "session.sock"
 OWNER = CONFIG / "session.uid"
 UNIT = "yapt-session.service"
 BINDFS = "/usr/bin/bindfs"
+LAUNCHERS = ".local/share/yapt/bin"
 MOUNT = "/usr/bin/mount"
 # Only these paths can be exposed from the original filesystem. Every tree
 # containing ordinary application files gets its own FUSE inode namespace.
@@ -94,10 +95,15 @@ def mount_private_files(user):
             private.write_bytes((CONFIG / name).read_bytes())
         else:
             command(MOUNT, "--bind", str(CONFIG / name), str(target))
-    launchers = Path(user.pw_dir) / ".local/bin"
-    if launchers.is_dir():
-        command(MOUNT, "--bind", str(launchers), str(launchers))
-        command(MOUNT, "-o", "remount,bind,ro", str(launchers))
+    protect_launchers(user)
+
+
+def protect_launchers(user):
+    for directory in (LAUNCHERS, ".local/bin"):
+        launchers = Path(user.pw_dir) / directory
+        if launchers.is_dir():
+            command(MOUNT, "--bind", str(launchers), str(launchers))
+            command(MOUNT, "-o", "remount,bind,ro", str(launchers))
 
 
 def start_mirrors(user, children):

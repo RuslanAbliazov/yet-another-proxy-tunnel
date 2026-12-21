@@ -80,8 +80,9 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 
 | `yapt` command | What it does |
 | --- | --- |
-| `yapt add NAME [EXECUTABLE]` | Register a launcher in `~/.local/bin`. Omit the executable path to find the program in `PATH`. |
+| `yapt add NAME [EXECUTABLE]` | Register a launcher in `~/.local/share/yapt/bin`. Omit the executable path to find the program in `PATH`. |
 | `yapt remove NAME` | Unregister one app and restore its normal launch. Other registered apps stay protected. |
+| `yapt migrate NAME` | Move a legacy registration to the separate launcher directory after checking the installed binary. |
 | `yapt repair NAME` | Restore a launcher replaced by an app update and save the replaced file alongside it. |
 | `yapt list` | List registrations and check that each command resolves to its launcher. |
 | `yapt run -- COMMAND [ARG...]` | Run a command once through the proxy without registering it. |
@@ -118,7 +119,7 @@ Try a one-off download without registering a command.
 yapt run -- curl -fsS https://example.com/ -o /dev/null
 ```
 
-To proxy ordinary `curl` invocations, put `export PATH="$HOME/.local/bin:$PATH"` in your shell startup file, such as `~/.bashrc`, and open a new terminal.
+To proxy ordinary `curl` invocations, put `export PATH="$HOME/.local/share/yapt/bin:$HOME/.local/bin:$PATH"` in your shell startup file, such as `~/.bashrc`, and open a new terminal.
 
 ```bash
 yapt add curl
@@ -128,7 +129,11 @@ yapt list
 curl -I https://example.com/
 ```
 
-The path should be `~/.local/bin/curl` and the list should report `launcher active`. Run `yapt remove curl` and `hash -r` to restore ordinary launches. To register a specific binary under a new name, use `yapt add NAME /absolute/path/to/program`.
+The path should be `~/.local/share/yapt/bin/curl` and the list should report `launcher active`. Run `yapt remove curl` and `hash -r` to restore ordinary launches. To register a specific binary under a new name, use `yapt add NAME /absolute/path/to/program`.
+
+The launcher keeps the application's original path. Installers can replace that file without overwriting the launcher. Keep the launcher directory first in `PATH` in every shell that needs protection, including before using `--app`. A cached path, shell alias or explicit path to the binary can still skip the launcher.
+
+**Upgrading existing registrations.** Old launchers in `~/.local/bin` keep working. After updating `PATH`, run `yapt migrate NAME` for each one, then `hash -r` and `yapt list` in your shells. If an update replaced an in-place launcher, inspect the new executable first. Migration uses it and saves the prior original alongside it. Custom aliases keep their configured target. The `repair` command restores the previously registered target and saves the replacement separately.
 
 ## Change or disable the proxy
 
@@ -159,7 +164,7 @@ yapt list
 - Protection applies when you use a registered launcher or `yapt run`. An explicit path to the original binary, an already running program, and Windows applications use their own network paths.
 - External TCP and enabled UDP go to SOCKS5. The firewall blocks other external traffic. DNS uses Cloudflare DoH by default. Your SOCKS5 server controls the public exit and any upstream routing or fallback.
 - In per-launch mode, a protected launch and its child processes can share their own Unix sockets when Landlock ABI 9 or later is available, as in upstream Linux 7.1. On older kernels, `yapt` denies creating ordinary Unix sockets. Connections to host Unix sockets stay blocked in both modes. Apps that need host D-Bus, desktop keyrings or WSL interop may be incompatible. The setup installs privileged system services for one Linux user and assumes the host and its firewall administration are trusted.
-- For a stopped service, run `yapt doctor` or `sudo journalctl -u yapt-network -u yapt-relay -u yapt-session -n 100 --no-pager`. After an external app update, check `yapt list` and use `yapt repair NAME` if the update replaced a launcher.
+- For a stopped service, run `yapt doctor` or `sudo journalctl -u yapt-network -u yapt-relay -u yapt-session -n 100 --no-pager`. After an external app update, check `yapt list` and check the installed binary before choosing `yapt migrate NAME` or `yapt repair NAME`.
 
 The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure, plus shared daemon reuse and host socket isolation. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
 

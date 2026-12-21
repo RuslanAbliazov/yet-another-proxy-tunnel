@@ -57,6 +57,13 @@ elif [[ -z "$proxy" ]]; then
     exit 2
 fi
 
+# A new launcher must win command lookup before the application is installed.
+if [[ -n "$app" && ! -e "$HOME/.local/bin/.yapt-entry-$app.json" &&
+      ":${PATH}:" != *":$HOME/.local/share/yapt/bin:"* ]]; then
+    printf '%s\n' 'Put $HOME/.local/share/yapt/bin first in PATH before using --app.' >&2
+    exit 2
+fi
+
 # Check dependencies before downloading or touching the system.
 for dependency in /usr/bin/python3 /usr/bin/sudo /usr/bin/systemctl /usr/sbin/ip /usr/sbin/nft /usr/sbin/visudo; do
     if [[ ! -x "$dependency" ]]; then

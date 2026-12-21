@@ -51,8 +51,9 @@ def atomic_write(path, contents, mode):
 
 
 class Registry:
-    def __init__(self, directory):
+    def __init__(self, directory, *, dedicated=False):
         self.directory = directory
+        self.dedicated = dedicated
 
     def files(self, name):
         if not APP_NAME.fullmatch(name) or name in {"yapt", ".", ".."}:
@@ -84,11 +85,15 @@ class Registry:
         with path.open("rb") as stream:
             return stream.read(len(expected) + 1) == expected
 
+    def ready(self, target, original):
+        return (self.is_launcher(target, original) and os.access(target, os.X_OK)
+                and original.is_file() and os.access(original, os.X_OK))
+
     def add(self, name, executable=None):
         target, original, entry = self.files(name)
         with self.locked():
             if entry.exists():
-                if self.is_launcher(target, original):
+                if self.ready(target, original):
                     return
                 raise Error(f"Launcher {target} changed. Run yapt repair {name} first.")
             if os.path.lexists(original):
@@ -97,6 +102,8 @@ class Registry:
             executable = Path(os.path.abspath(executable or first or ""))
             if not executable.is_file() or not os.access(executable, os.X_OK):
                 raise Error(f"Executable {name} was not found.")
+            if self.dedicated and (os.path.lexists(target) or executable.parent == self.directory):
+                raise Error(f"Keep application binaries outside {self.directory}.")
             replace = target.is_file()
             if os.path.lexists(target) and (not replace or executable != target):
                 raise Error(f"Launcher path {target} is already in use.")
@@ -118,12 +125,28 @@ class Registry:
                 original.unlink(missing_ok=True)
                 raise
 
-    def remove(self, name):
+    def remove(self, name, *, migrate_to=None):
         target, original, entry = self.files(name)
         with self.locked():
             if not entry.exists():
+                if migrate_to is not None:
+                    raise Error(f"No legacy registration for {name}.")
                 return
             restore_original = json.loads(entry.read_text())["restore_original"]
+            if migrate_to is not None:
+                if migrate_to.files(name)[2].exists():
+                    raise Error(f"Both launcher directories have a registration for {name}. Check yapt list.")
+                # Publish the new launcher before releasing the old path. An
+                # in-place install will return to its normal location. Aliases
+                # keep the exact configured path, including version symlinks.
+                if restore_original:
+                    if not target.is_file() or (self.is_launcher(target, original)
+                                                and not self.ready(target, original)):
+                        raise Error(f"Repair {name} before migrating it.")
+                    executable = target
+                else:
+                    executable = original.parent / original.readlink()
+                migrate_to.add(name, executable)
             if os.path.lexists(target) and not self.is_launcher(target, original):
                 # An external installer replaced our launcher. Keep the new entry point.
                 if restore_original and os.path.lexists(original):
@@ -144,23 +167,27 @@ class Registry:
     def repair(self, name):
         target, original, entry = self.files(name)
         with self.locked():
-            if not entry.exists() or not original.is_file():
-                raise Error(f"Registration or backup is missing for {name}.")
-            if self.is_launcher(target, original):
+            if not entry.exists() or not original.is_file() or not os.access(original, os.X_OK):
+                raise Error(f"Check the registration and executable at {original}.")
+            if self.ready(target, original):
                 return
             if os.path.lexists(target):
                 previous = target.with_name(f".yapt-replaced-{name}-{time.time_ns()}")
                 os.replace(target, previous)
                 print(f"Moved the replaced file to {previous}.")
+                print(f"The launcher will keep using {original}.")
             atomic_write(target, self.launch_script(original), 0o755)
 
     def list(self):
         for entry in sorted(self.directory.glob(".yapt-entry-*.json")):
             name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
             target, original, _ = self.files(name)
-            protected = (self.is_launcher(target, original)
-                         and shutil.which(name) == str(target) and original.is_file())
+            protected = self.ready(target, original) and shutil.which(name) == str(target)
             yield name, protected
+
+
+def registries(home):
+    return Registry(home / session.LAUNCHERS, dedicated=True), Registry(home / ".local/bin")
 
 
 def require_root():
@@ -380,10 +407,7 @@ def worker(args):
     mount = "/usr/bin/mount"
     for name in ("resolv.conf", "nsswitch.conf"):
         command(mount, "--bind", str(CONFIG / name), f"/etc/{name}")
-    launcher_dir = Path(user.pw_dir) / ".local/bin"
-    if launcher_dir.is_dir():
-        command(mount, "--bind", str(launcher_dir), str(launcher_dir))
-        command(mount, "-o", "remount,bind,ro", str(launcher_dir))
+    session.protect_launchers(user)
     if Path("/init").is_file() and "microsoft" in os.uname().release.lower():
         command(mount, "--bind", "/dev/null", "/init")
     os.initgroups(user.pw_name, user.pw_gid)
@@ -414,21 +438,22 @@ def launch(args, user, *, shared_cwd=None):
         env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), TMPDIR="/tmp",
                    XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
                    XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
-        env["PATH"] = nested_path(host / ".local/bin", runtime, args[0])
+        search = nested_path(host / ".local/bin", runtime, args[0])
+        env["PATH"] = nested_path(host / session.LAUNCHERS, runtime, search, shadow_name="launchers")
     os.execve(args[1], args[1:], env)
 
 
-def nested_path(directory, runtime, search):
+def nested_path(directory, runtime, search, *, shadow_name="bin"):
     """Resolve registered names directly inside the already protected tree."""
     registry = Registry(directory)
-    shadow = runtime / "bin"
+    shadow = runtime / shadow_name
     shadow.mkdir(mode=0o700, exist_ok=True)
     if shadow.is_symlink():
         raise Error("Invalid private command directory.")
     for entry in directory.glob(".yapt-entry-*.json"):
         name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
         launcher, original, _ = registry.files(name)
-        if registry.is_launcher(launcher, original) and original.is_file():
+        if registry.ready(launcher, original):
             link = shadow / name
             try:
                 link.symlink_to(original)
@@ -565,7 +590,7 @@ def main(argv):
     add = commands.add_parser("add")
     add.add_argument("name")
     add.add_argument("executable", nargs="?")
-    for action in ("remove", "repair"):
+    for action in ("remove", "repair", "migrate"):
         commands.add_parser(action).add_argument("name")
     commands.add_parser("list")
     commands.add_parser("doctor")
@@ -585,7 +610,7 @@ def main(argv):
         return
     if os.geteuid() == 0:
         raise Error("Run this command as your regular user.")
-    registry = Registry(Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/bin")
+    primary, legacy = registries(Path(pwd.getpwuid(os.getuid()).pw_dir))
     if args.action == "run":
         arguments = args.command
         if arguments and arguments[0] == "--":
@@ -597,18 +622,33 @@ def main(argv):
             raise Error(f"Command {arguments[0]} was not found.")
         candidate = Path(executable).name
         if APP_NAME.fullmatch(candidate) and candidate != "yapt":
-            registered, original, entry = registry.files(candidate)
-            if registered == Path(executable).absolute() and entry.exists():
-                executable = str(original)
+            for registry in (primary, legacy):
+                registered, original, entry = registry.files(candidate)
+                if registered == Path(executable).absolute() and entry.exists():
+                    if not registry.ready(registered, original):
+                        raise Error(f"Check {candidate} with yapt list before launching it.")
+                    executable = str(original)
+                    break
         os.execv("/usr/bin/sudo", [
             "sudo", "-n", "--", str(ENTRY), os.environ.get("PATH", os.defpath),
             os.path.abspath(executable), *arguments[1:],
         ])
     if args.action == "list":
-        results = list(registry.list())
+        results = sorted([*primary.list(), *legacy.list()])
         for name, protected in results:
-            print(f"{name}\t{'launcher active' if protected else 'check PATH or run yapt repair'}")
+            if protected:
+                status = "launcher active"
+            elif legacy.files(name)[2].exists():
+                status = "check PATH and the legacy executable before running yapt migrate"
+            else:
+                status = "check PATH and executable permissions or run yapt repair"
+            print(f"{name}\t{status}")
         return int(any(not protected for _, protected in results))
+    if args.action == "migrate":
+        legacy.remove(args.name, migrate_to=primary)
+        print(f"Migrated {args.name}. Run hash -r or open a new terminal, then check yapt list.")
+        return
+    registry = legacy if legacy.files(args.name)[2].exists() else primary
     if args.action == "add":
         registry.add(args.name, args.executable)
         print(f"Registered {args.name}. Check the command in a new terminal.")

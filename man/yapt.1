@@ -9,6 +9,9 @@ yapt \- run selected Linux commands through a SOCKS5 proxy
 .B yapt remove
 .I name
 .br
+.B yapt migrate
+.I name
+.br
 .B yapt repair
 .I name
 .br
@@ -62,7 +65,7 @@ Use \-\-shared again when changing the proxy to keep this mode.
 .TP
 .BI "add " name " [" executable ]
 Register a launcher in
-.IR ~/.local/bin .
+.IR ~/.local/share/yapt/bin .
 If
 .I executable
 is omitted, resolve
@@ -70,7 +73,7 @@ is omitted, resolve
 using
 .BR PATH .
 To use the launcher by name, put
-.I ~/.local/bin
+.I ~/.local/share/yapt/bin
 before the original executable's directory in
 .B PATH
 and open a new shell or clear its command cache.
@@ -82,9 +85,16 @@ If your shell cached the launcher path, run
 .B hash \-r
 or open a new terminal.
 .TP
+.BI "migrate " name
+Move a legacy registration from ~/.local/bin after putting the new
+launcher directory first in PATH. Inspect any replacement first.
+For in-place registrations the current executable is kept and an older
+backup is saved separately. Aliases retain the configured executable path.
+Clear the shell command cache after migration.
+.TP
 .BI "repair " name
 Restore a registered launcher after an external update replaces it.
-The replaced file is saved beside the launcher.
+The replaced file is saved beside the launcher. The old target stays registered.
 .TP
 .B list
 List registered commands and check that each launcher is active in
@@ -144,7 +154,7 @@ Failed checks and launch errors return a nonzero status.
 .I /etc/yapt/settings.json
 System-wide proxy and DNS settings.
 .TP
-.I ~/.local/bin/
+.I ~/.local/share/yapt/bin/
 Launchers and registration records for the installation user.
 .TP
 .IR yapt-network.service ", " yapt-relay.service

@@ -284,7 +284,7 @@ def exercise(directory, engine):
     binary = directory / APP
     binary.write_text(CLIENT)
     binary.chmod(0o755)
-    launcher = Path.home() / ".local/bin" / APP
+    launcher = Path.home() / ".local/share/yapt/bin" / APP
     manual = Path("/usr/local/share/man/man1/yapt.1")
     require(not launcher.exists(), f"{launcher} already exists")
     os.environ["PATH"] = f"{launcher.parent}:{directory}:/usr/local/bin:/usr/bin:/bin"
@@ -297,6 +297,16 @@ def exercise(directory, engine):
             enable += ["--sing-box", engine]
         try:
             run(*enable, "--proxy", proxy, "--app", APP)
+            # Simulate an updater that atomically replaces its own binary.
+            wrapper = launcher.read_bytes()
+            updated = directory / "updated"
+            updated.write_text(CLIENT + '\nif sys.argv[1] == "version": print("v2")\n')
+            updated.chmod(0o755)
+            updated.replace(binary)
+            require(launcher.read_bytes() == wrapper, "Installer overwrote the launcher")
+            require(run(APP, "version", capture_output=True).stdout.strip() == "v2", "Stale binary")
+            require(run("yapt", "run", "--", APP, "version", capture_output=True).stdout.strip() == "v2",
+                    "Explicit run selected a stale binary")
             run("systemctl", "is-enabled", "yapt-relay.service")
             page = run("man", "-w", "yapt", capture_output=True)
             require(Path(page.stdout.strip()) == manual, "man did not find the installed yapt page")
