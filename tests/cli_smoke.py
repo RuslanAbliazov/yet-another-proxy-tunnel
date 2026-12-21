@@ -52,6 +52,10 @@ def check_cli(run, work):
             return json.loads(result.stdout)
 
         login_screen(name, work)
+        # Onboarding can run embedded before the first sign-in. Exercise
+        # daemon lifetime independently of that version-specific decision.
+        first = daemon("start")
+        assert first["status"] in ("started", "alreadyRunning"), first
         version = daemon("version")
         assert version.get("appServerVersion"), version
         second = daemon("start")

@@ -9,7 +9,7 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
 
 ## Requirements
 
-- Linux or WSL2 on x86-64 or ARM64, with systemd, Python 3.12+, `sudo`, and kernel support for network namespaces, veth and nftables TProxy. Tested on Ubuntu 24.04. Works without a TUN device.
+- Linux or WSL2 on x86-64 or ARM64, with systemd, Python 3.10+, `sudo`, and kernel support for network namespaces, veth and nftables TProxy. Tested on Ubuntu 24.04. Works without a TUN device.
 - A trusted SOCKS5 listener with no authentication, reachable from Linux. Default mode also requires SOCKS5 UDP support. Keep the listener on localhost or restrict access to your private network.
 
 <details>

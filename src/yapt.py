@@ -444,8 +444,10 @@ def nested_path(directory, runtime, search):
 
 
 def enter_session(args, user):
-    if any(stat.S_ISSOCK(os.fstat(fd).st_mode) for fd in (0, 1, 2)):
-        raise Error("Shared mode cannot import socket-backed standard streams.")
+    for fd in (0, 1, 2):
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISSOCK(mode) or stat.S_ISDIR(mode):
+            raise Error("Shared mode cannot import sockets or directories as standard streams.")
     cwd = os.getcwd()
     os.initgroups(user.pw_name, user.pw_gid)
     command(SYSTEMCTL, "start", session.UNIT)
@@ -506,7 +508,11 @@ def check_status():
     print("Services are running and SOCKS5 responded.")
     if session.OWNER.exists():
         status = command(SYSTEMCTL, "is-active", session.UNIT, check=False, capture=True)
-        print(f"Shared environment: {status.stdout.strip()} (starts on demand). UNIX sockets use private mounts.")
+        state = status.stdout.strip()
+        if state not in {"active", "inactive", "activating"}:
+            raise Error(f"Shared environment is {state or 'unavailable'}. Check journalctl -u {session.UNIT}.")
+        session.check_dependencies()
+        print(f"Shared environment: {state} (starts on demand). UNIX sockets use private mounts.")
     else:
         print("Per-launch environment. Testing UNIX sockets in a child process...", flush=True)
         pid = os.fork()
