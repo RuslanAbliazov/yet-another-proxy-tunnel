@@ -5,7 +5,7 @@
 
 Send selected Linux commands through an existing SOCKS5 proxy, even if they have no proxy settings. `yapt` starts each command and its child processes in an isolated network. Its systemd services start at boot. If the relay or SOCKS5 listener goes down, the application has no direct route to the internet.
 
-[Requirements](#requirements) · [Quick start](#quick-start) · [Commands and scripts](#commands-and-scripts) · [Add or remove an app](#add-or-remove-an-app) · [Change or disable the proxy](#change-or-disable-the-proxy) · [Update](#update) · [Limits and troubleshooting](#limits-and-troubleshooting)
+[Requirements](#requirements) · [Quick start](#quick-start) · [Background services](#background-services-and-unix-sockets) · [Commands and scripts](#commands-and-scripts) · [Add or remove an app](#add-or-remove-an-app) · [Change or disable the proxy](#change-or-disable-the-proxy) · [Update](#update) · [Limits and troubleshooting](#limits-and-troubleshooting)
 
 ## Requirements
 
@@ -58,6 +58,24 @@ On first install the script verifies the SHA-256 of its pinned sing-box download
 
 The default mode sends TCP, UDP and DNS through SOCKS5. For a proxy that supports only TCP, add `--tcp-only` to block other UDP traffic and keep DNS over HTTPS working. If SOCKS5 reports a different UDP relay, verify its address and specify `--udp-relay IP:PORT`. An IPv6 endpoint uses `[IP]:PORT`.
 
+## Background services and Unix sockets
+
+If a CLI starts a local server or reuses one across invocations, enable a shared environment once for the installation user. Use the actual proxy address and include any other proxy options you need.
+
+```bash
+sudo apt install bindfs fuse3
+./enable.sh --proxy 127.0.0.1:1080 --shared
+yapt doctor
+```
+
+Registered commands and `yapt run` then use the same environment. Arguments are passed unchanged. On the first launch, systemd starts `yapt-session.service`. A dedicated PID 1 reaps orphan processes. Detached servers can keep running after the foreground command exits. Run `sudo systemctl stop yapt-session.service` to stop **all** shared applications. The next launch starts a clean session.
+
+- This mode works without Landlock ABI 9 on Linux 6.x. It requires working FUSE mounts for the installation user, `/dev/fuse`, IPC and PID namespaces, and namespace entry with a PID file descriptor. A setup failure stops the launch.
+- All protected programs share a single trust boundary, including localhost, processes, IPC, private `/tmp`, and `/run/user/$UID`. Only run applications you trust together. Host desktop sockets, keyrings and Windows interop are unavailable.
+- The protected `HOME` is stored persistently under the installation user's `~/.local/share/yapt/home`. Sign in again if needed. No host credentials are copied. Configuration and files survive restarts and disabling.
+- Standard trees including `/home`, `/usr`, `/opt`, `/var`, `/srv` and `/mnt` use bindfs mirrors. Ordinary edits affect the real files. The mirrors give socket paths distinct inodes. This is network isolation and **does not protect your files from the application**. FUSE can affect performance, file watchers and locking. Start from a mirrored directory. Host files in `/tmp` and custom top-level directories may be unavailable.
+- Save work before changing the proxy, disabling or updating. These operations end all shared processes. `--update` keeps the mode. Include `--shared` each time you configure a proxy. Omit it to return to per-launch isolation.
+
 ## Commands and scripts
 
 | `yapt` command | What it does |
@@ -71,7 +89,7 @@ The default mode sends TCP, UDP and DNS through SOCKS5. For a proxy that support
 
 | Repository script | What it does |
 | --- | --- |
-| `./enable.sh --proxy IP:PORT [--app NAME]` | Install or enable protection with the given proxy. Rerun to change the proxy. Use `--app NAME` to register an app during setup. |
+| `./enable.sh --proxy IP:PORT [--app NAME] [--shared]` | Install or enable protection with the given proxy. Rerun to change the proxy. Use `--app NAME` to register an app during setup. |
 | `./enable.sh --update` | Update the installed command, services, and manual from this checkout. Keep the saved settings and registrations. |
 | `./check.sh [EXPECTED_IPV4]` | Run `yapt doctor` and `yapt list`, then print the public IPv4 from an isolated HTTPS request. Supply an expected IP to compare. |
 | `./disable.sh [NAME]` | Stop protection and turn off autostart. Keep `yapt`, proxy settings and registered launchers. Pass a name to also unregister that app. |
@@ -140,9 +158,9 @@ yapt list
 
 - Protection applies when you use a registered launcher or `yapt run`. An explicit path to the original binary, an already running program, and Windows applications use their own network paths.
 - External TCP and enabled UDP go to SOCKS5. The firewall blocks other external traffic. DNS uses Cloudflare DoH by default. Your SOCKS5 server controls the public exit and any upstream routing or fallback.
-- A protected launch and its child processes can share their own Unix sockets when Landlock ABI 9 or later is available, as in upstream Linux 7.1. On older kernels, `yapt` denies creating ordinary Unix sockets. Connections to host Unix sockets stay blocked in both modes. Apps that need host D-Bus, desktop keyrings or WSL interop may be incompatible. The setup installs privileged system services for one Linux user and assumes the host and its firewall administration are trusted.
-- For a stopped service, run `yapt doctor` or `sudo journalctl -u yapt-network -u yapt-relay -n 100 --no-pager`. After an external app update, check `yapt list` and use `yapt repair NAME` if the update replaced a launcher.
+- In per-launch mode, a protected launch and its child processes can share their own Unix sockets when Landlock ABI 9 or later is available, as in upstream Linux 7.1. On older kernels, `yapt` denies creating ordinary Unix sockets. Connections to host Unix sockets stay blocked in both modes. Apps that need host D-Bus, desktop keyrings or WSL interop may be incompatible. The setup installs privileged system services for one Linux user and assumes the host and its firewall administration are trusted.
+- For a stopped service, run `yapt doctor` or `sudo journalctl -u yapt-network -u yapt-relay -u yapt-session -n 100 --no-pager`. After an external app update, check `yapt list` and use `yapt repair NAME` if the update replaced a launcher.
 
-The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
+The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure, plus shared daemon reuse and host socket isolation. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
 
 [MIT License](LICENSE)
