@@ -58,6 +58,7 @@ def check_cli(run, work):
         assert first["status"] in ("started", "alreadyRunning"), first
         version = daemon("version")
         assert version.get("appServerVersion"), version
+        login_screen(name, work)
         second = daemon("start")
         assert second["status"] == "alreadyRunning" and second["socketPath"] == version["socketPath"], second
         assert daemon("stop")["status"] == "stopped"

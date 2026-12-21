@@ -63,14 +63,30 @@ class SessionTests(unittest.TestCase):
                 join.assert_not_called()
                 close.assert_called_once_with(111)
 
-    def test_session_requires_all_namespaces(self):
+    @patch("session.verify_network")
+    def test_session_requires_all_namespaces(self, verify):
         user = pwd.getpwuid(os.getuid())
         with patch("session.socket.socket"), patch("session.peer_uid", return_value=0), \
                 patch("session.socket.recv_fds", return_value=(str(user.pw_uid).encode(), [123], 0, None)), \
                 patch("session.os.close") as close, patch("session.setns") as join:
             session.join(user)
         join.assert_called_once_with(123, session.NEWNET | session.NEWNS | session.NEWPID | session.NEWIPC)
+        verify.assert_called_once_with()
         close.assert_called_once_with(123)
+
+    def test_wrong_network_refuses_startup_before_mounts(self):
+        with patch("session.os.path.samefile", return_value=False), patch("session.unshare") as create:
+            with self.assertRaisesRegex(yapt.Error, "network namespace"):
+                session.serve()
+            create.assert_not_called()
+
+    def test_invalid_fds_never_enter_the_session(self):
+        for mode in (0o140600, 0o040700):
+            with self.subTest(mode=mode), patch("yapt.os.fstat") as fd, patch("session.join") as join:
+                fd.return_value.st_mode = mode
+                with self.assertRaisesRegex(yapt.Error, "standard streams"):
+                    yapt.enter_session(["/bin", "/bin/true"], pwd.getpwuid(os.getuid()))
+                join.assert_not_called()
 
     def test_refuse_non_root_manager(self):
         with patch("session.socket.socket"), patch("session.peer_uid", return_value=1000), \

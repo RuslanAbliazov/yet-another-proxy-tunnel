@@ -76,6 +76,7 @@ def app():
 
 
 def exercise_shared(run, enable, fixture, v4, payload):
+    from concurrent.futures import ThreadPoolExecutor
     from contextlib import ExitStack
     import select
 
@@ -120,6 +121,12 @@ def exercise_shared(run, enable, fixture, v4, payload):
         invoke("start", v4, launcher=True)
         first = invoke("ask", "pid")
         assert int(first) > 1 and invoke("ask", "pid", launcher=True) == first
+        with ThreadPoolExecutor(max_workers=3) as clients:
+            replies = list(clients.map(lambda _: invoke("ask", "pid"), range(3)))
+        assert replies == [first] * 3, replies
+        answer = run("yapt", "run", "--", "/usr/bin/getent", "ahostsv4", "shared.acceptance.test",
+                     cwd=work, stdout=subprocess.PIPE)
+        assert v4 in answer.stdout and ("doh", "shared.acceptance.test") in fixture.events
         before = fixture.events.count(("tcp", v4))
         assert invoke("ask", "get").encode() == payload
         assert fixture.events.count(("tcp", v4)) > before, "Daemon did not use SOCKS"
@@ -147,7 +154,10 @@ def exercise_shared(run, enable, fixture, v4, payload):
         assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
         run(*enable, "--proxy", proxy, "--shared")
         invoke("absent")
-        print("Shared environment passed: daemon reuse, SOCKS, fail-closed, nested command, "
+        run(enable[0], "--update")
+        assert Path("/etc/yapt/session.uid").read_text().strip() == str(os.getuid())
+        invoke("absent", launcher=True)
+        print("Shared environment passed: concurrent daemon reuse, SOCKS, DoH, fail-closed, nested command, "
               "signals, private sockets, rename, link and restart.")
 
 

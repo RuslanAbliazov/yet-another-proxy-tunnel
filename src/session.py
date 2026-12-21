@@ -16,7 +16,7 @@ import struct
 import subprocess
 import time
 
-from network import CONFIG, RUNTIME, ROOT_PATH, Error, command
+from network import CONFIG, NS, RUNTIME, ROOT_PATH, Error, command
 
 # Linux UAPI values from linux/sched.h. Python added the wrappers and
 # constants in 3.12. Ubuntu 22.04 ships Python 3.10 and glibc with both calls.
@@ -149,7 +149,14 @@ def run_init(ready):
                 pass
 
 
+def verify_network():
+    """Refuse to create or join a session in the host or a stale network."""
+    if not os.path.samefile("/proc/self/ns/net", f"/run/netns/{NS}"):
+        raise Error("Expected the active YAPT network namespace. Refusing to launch.")
+
+
 def serve():
+    verify_network()
     check_dependencies()
     uid = int(OWNER.read_text())
     if uid <= 0:
@@ -169,8 +176,10 @@ def serve():
             os.close(read)
             try:
                 run_init(write)
-            finally:
-                os._exit(0)
+            except BaseException as error:
+                os.write(2, f"yapt-session: {error}\n".encode())
+                os._exit(1)
+            os._exit(0)
         os.close(write)
         with os.fdopen(read, "rb") as pipe:
             if pipe.read(1) != b"1":
@@ -225,6 +234,7 @@ def join(user):
                     or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)):
                 raise Error("Session does not belong to the invoking user.")
             setns(fds[0], NEWNET | NEWNS | NEWPID | NEWIPC)
+            verify_network()
         finally:
             for fd in fds:
                 os.close(fd)
