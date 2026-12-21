@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 
+from shared import exercise_shared
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = "yapt-test-client"
 V4, V6, DNS = "192.0.2.77", "2001:db8::77", "192.0.2.53"
@@ -384,6 +386,7 @@ def exercise(directory, engine):
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")
+            exercise_shared(run, enable, fixture, V4, PAYLOAD)
             print("Acceptance passed: TCP, UDP, IPv6, DNS, host socket isolation, app registration, "
                   "proxy switching, updating and fail-closed.")
         finally:

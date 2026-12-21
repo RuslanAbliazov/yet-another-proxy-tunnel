@@ -1,0 +1,153 @@
+"""Generic client/server exercises for the disposable-host acceptance suite."""
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import tempfile
+import sys
+
+# This is also the test program copied into the user's home. Its server
+# detaches completely, so the first launcher must exit before the second runs.
+def app():
+    mode, *args = sys.argv[1:]
+    endpoint = os.path.join(os.environ["XDG_RUNTIME_DIR"], "background.sock")
+    if mode == "start":
+        if os.getpid() == 1:
+            raise AssertionError("Foreground app unexpectedly became init")
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(endpoint)
+            listener.listen(4)
+            if os.fork():
+                return
+            os.setsid()
+            with open("/dev/null", "rb+") as sink:
+                for fd in range(3):
+                    os.dup2(sink.fileno(), fd)
+            listener.settimeout(45)
+            while True:
+                conn, _ = listener.accept()
+                with conn:
+                    request = conn.recv(512)
+                    if request == b"pid":
+                        conn.sendall(str(os.getpid()).encode())
+                    elif request == b"get":
+                        try:
+                            with socket.create_connection((args[0], 43910), timeout=3) as tcp:
+                                tcp.sendall(b"GET / HTTP/1.1\r\nHost: fixture\r\n\r\n")
+                                response = tcp.makefile("rb").read()
+                            conn.sendall(response.split(b"\r\n\r\n")[-1] or b"blocked")
+                        except OSError:
+                            conn.sendall(b"blocked")
+    elif mode == "ask":
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(5)
+            client.connect(endpoint)
+            client.sendall(args[0].encode())
+            print(client.recv(512).decode())
+    elif mode == "probe":
+        for address in args:
+            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                with socket.socket(socket.AF_UNIX, kind) as client:
+                    client.settimeout(2)
+                    target = address.replace("@", "\0", 1) if address.startswith("@") else address
+                    try:
+                        if kind == socket.SOCK_STREAM:
+                            client.connect(target + "-stream")
+                        else:
+                            client.sendto(b"probe", target + "-dgram")
+                    except (FileNotFoundError, ConnectionRefusedError, PermissionError):
+                        continue
+                    raise AssertionError("host endpoint reachable")
+        root = Path.cwd()
+        (root / "staging").mkdir()
+        (root / "staging/current").symlink_to("version")
+        os.replace(root / "staging/current", root / "current")
+        os.link(root / "current", root / "staging/link", follow_symlinks=False)
+        assert Path("/tmp").is_dir() and not Path("/tmp", args[-1].split("/")[-1] + "-stream").exists()
+        assert Path(endpoint).parent.stat().st_mode & 0o777 == 0o700
+        subprocess.run(["yapt-nested-test", "from child"], check=True)
+    elif mode == "signal":
+        os.kill(os.getpid(), signal.SIGTERM)
+    elif mode == "absent":
+        assert not Path(endpoint).exists(), "Old daemon state was reused"
+    else:
+        raise ValueError(mode)
+
+
+def exercise_shared(run, enable, fixture, v4, payload):
+    from contextlib import ExitStack
+    import select
+    from pathlib import Path
+
+    home = Path.home()
+    with tempfile.TemporaryDirectory(prefix="yapt-ipc-", dir=home) as temp, ExitStack() as stack:
+        work = Path(temp)
+        client = work / "client"
+        client.write_text("#!/usr/bin/python3\n" + Path(__file__).read_text())
+        client.chmod(0o755)
+        nested = work / "nested"
+        nested.write_text('#!/bin/sh\ntest "$1" = "from child" && touch child-ok\n')
+        nested.chmod(0o755)
+        names = ["yapt-session-test", "yapt-nested-test"]
+        proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
+        run(*enable, "--proxy", proxy, "--shared")
+        run("yapt", "add", names[0], str(client))
+        stack.callback(run, "yapt", "remove", names[0], check=False)
+        run("yapt", "add", names[1], str(nested))
+        stack.callback(run, "yapt", "remove", names[1], check=False)
+        addresses = [str(work / "host"), "@" + work.name, "/tmp/" + work.name]
+        traps = []
+        for name in addresses:
+            for kind, suffix in [(socket.SOCK_STREAM, "-stream"), (socket.SOCK_DGRAM, "-dgram")]:
+                address = name.replace("@", "\0", 1) + suffix
+                if address.startswith("/tmp/"):
+                    stack.callback(Path(address).unlink, missing_ok=True)
+                listener = stack.enter_context(socket.socket(socket.AF_UNIX, kind))
+                listener.bind(address)
+                if kind == socket.SOCK_STREAM:
+                    listener.listen()
+                traps.append(listener)
+
+        def invoke(*args, launcher=False, check=True):
+            cmd = [names[0]] if launcher else ["yapt", "run", "--", str(client)]
+            result = run(*cmd, *args, cwd=work, check=check, stdout=subprocess.PIPE)
+            return result.stdout.strip() if check else result.returncode
+
+        invoke("probe", *addresses, launcher=True)
+        assert (work / "child-ok").is_file()
+        assert not select.select(traps, [], [], 0.1)[0], "Host socket received app traffic"
+        assert invoke("signal", check=False) in (-signal.SIGTERM, 128 + signal.SIGTERM)
+        invoke("start", v4, launcher=True)
+        first = invoke("ask", "pid")
+        assert int(first) > 1 and invoke("ask", "pid", launcher=True) == first
+        before = fixture.events.count(("tcp", v4))
+        assert invoke("ask", "get").encode() == payload
+        assert fixture.events.count(("tcp", v4)) > before, "Daemon did not use SOCKS"
+        # Use an already admitted process to exercise the application data
+        # path while the launcher would refuse a fresh admission.
+        with subprocess.Popen(["yapt", "run", "--", "/bin/sh"], cwd=work, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as held:
+            try:
+                held.stdin.write("echo ready\n")
+                held.stdin.flush()
+                assert select.select([held.stdout], [], [], 12)[0] and held.stdout.readline() == "ready\n"
+                fixture.offline.set()
+                held.stdin.write("./client ask get\n")
+                held.stdin.flush()
+                assert select.select([held.stdout], [], [], 12)[0] and held.stdout.readline() == "blocked\n"
+                assert invoke("ask", "pid", check=False) != 0
+            finally:
+                fixture.offline.clear()
+                held.stdin.close()
+                held.wait(timeout=12)
+        run(str(Path(enable[0]).with_name("disable.sh")))
+        assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
+        run(*enable, "--proxy", proxy, "--shared")
+        invoke("absent")
+        print("Shared environment passed: daemon reuse, SOCKS, fail-closed, nested command, "
+              "signals, private sockets, rename, link and restart.")
+
+
+if __name__ == "__main__":
+    app()

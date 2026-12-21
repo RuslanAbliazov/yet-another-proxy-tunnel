@@ -1,0 +1,13 @@
+[Unit]
+Description=Yet Another Proxy Tunnel shared application environment
+Requisite=yapt-network.service
+After=yapt-network.service
+PartOf=yapt-network.service
+
+[Service]
+Type=notify
+NetworkNamespacePath=/run/netns/yapt
+ExecStart=/usr/bin/python3 -I /usr/local/lib/yapt/yapt.py _session
+KillMode=control-group
+TimeoutStartSec=20s
+TimeoutStopSec=5s

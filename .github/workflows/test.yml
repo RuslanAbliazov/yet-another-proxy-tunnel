@@ -16,8 +16,9 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nftables iproute2 libseccomp2 man-db openssl shellcheck
+          sudo apt-get install -y --no-install-recommends nftables iproute2 libseccomp2 man-db openssl shellcheck bindfs
           sudo modprobe nft_tproxy
+            sudo modprobe fuse
       - name: Static and unit tests
         run: |
           shellcheck enable.sh disable.sh check.sh
@@ -26,4 +27,4 @@ jobs:
         run: /usr/bin/python3 -B tests/acceptance.py --disposable-host
       - name: Network logs on failure
         if: failure()
-        run: sudo journalctl -u yapt-network.service -u yapt-relay.service --no-pager -n 150
+        run: sudo journalctl -u yapt-network.service -u yapt-relay.service -u yapt-session.service --no-pager -n 150

@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,8 @@ from network import (  # noqa: E402
     CONFIG, ENGINE, HOST4, HOST6, NS, PORT, RULESET, RUNTIME, STUB,
     Endpoint, Error, Settings, command, configure_network, delete_owned, probe, render_engine,
 )
+
+import session  # noqa: E402
 
 LIB = Path("/usr/local/lib/yapt")
 MAIN = LIB / "yapt.py"
@@ -177,6 +180,8 @@ def root_install(args):
     user = invoking_user()
     if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9-]*", user.pw_name):
         raise Error("The current username cannot be used in the launcher sudo rule.")
+    if not hasattr(os, "setns"):
+        raise Error("YAPT requires Python 3.12+ with os.setns.")
     if args.update:
         if not all(path.is_file() for path in (MAIN, ENGINE, CONFIG / "settings.json")):
             raise Error("No existing installation to update. Run ./enable.sh --proxy IP:PORT first.")
@@ -184,6 +189,8 @@ def root_install(args):
         restart_relay = command(SYSTEMCTL, "is-active", "--quiet", "yapt-relay.service",
                                 check=False).returncode == 0
     else:
+        if args.shared:
+            session.check_dependencies()
         proxy = Endpoint.parse(args.proxy)
         udp = None if args.tcp_only else Endpoint.parse(args.udp_relay) if args.udp_relay else proxy
         dns_name = args.dns_name if args.dns_name is not None else "cloudflare-dns.com"
@@ -196,6 +203,8 @@ def root_install(args):
     for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
         if not os.access(executable, os.X_OK):
             raise Error(f"Missing {executable}. See Requirements in the README.")
+    if args.update and session.OWNER.exists() and int(session.OWNER.read_text()) != user.pw_uid:
+        raise Error("Update shared mode as the installation user.")
     manual = args.manual.read_bytes() if args.manual else None
     # Stop an existing instance with its own code before updating installed files.
     if MAIN.exists():
@@ -203,9 +212,13 @@ def root_install(args):
     LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in ("yapt.py", "network.py"):
+    for name in ("yapt.py", "network.py", "session.py"):
         atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
     if not args.update:
+        if args.shared:
+            atomic_write(session.OWNER, f"{user.pw_uid}\n", 0o644)
+        else:
+            session.OWNER.unlink(missing_ok=True)
         atomic_write(ENGINE, Path(args.engine).read_bytes(), 0o755)
         if args.dns_ca:
             atomic_write(CONFIG / "dns-ca.pem", Path(args.dns_ca).read_bytes(), 0o644)
@@ -220,7 +233,7 @@ def root_install(args):
     except KeyError:
         command("/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
                 "--shell", "/usr/sbin/nologin", RELAY_USER)
-    for unit in ("yapt-network.service", "yapt-relay.service"):
+    for unit in ("yapt-network.service", "yapt-relay.service", session.UNIT):
         target = Path("/etc/systemd/system") / unit
         atomic_write(target, (Path(args.units) / unit).read_bytes(), 0o644)
     atomic_write(ENTRY, f'#!/bin/sh\nexec /usr/bin/python3 -I {MAIN} _enter "$@"\n', 0o755)
@@ -258,7 +271,8 @@ def restrict_unix_sockets(resolve_syscall):
     """Allow only UNIX sockets created in this Landlock domain or its children."""
     create_ruleset = resolve_syscall(b"landlock_create_ruleset")
     restrict_self = resolve_syscall(b"landlock_restrict_self")
-    if min(create_ruleset, restrict_self) < 0:
+    add_rule = resolve_syscall(b"landlock_add_rule")
+    if min(create_ruleset, restrict_self, add_rule) < 0:
         return False
 
     syscall = ctypes.CDLL(None).syscall
@@ -277,21 +291,35 @@ def restrict_unix_sockets(resolve_syscall):
             ("scoped", ctypes.c_uint64),
         ]
 
+    class PathBeneath(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+    # Landlock denies cross-directory rename/link by default even for a
+    # socket-only ruleset. Restore just REFER, subject to any parent policy.
+    refer = 1 << 13
     rules = Ruleset(
-        handled_access_fs=1 << 16,  # LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+        handled_access_fs=(1 << 16) | refer,  # LANDLOCK_ACCESS_FS_RESOLVE_UNIX
         scoped=1 << 0,  # LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
     )
     fd = syscall(create_ruleset, ctypes.byref(rules), ctypes.c_size_t(ctypes.sizeof(rules)), ctypes.c_uint(0))
     if fd < 0:
         return False
     try:
+        root = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            rule = PathBeneath(refer, root)
+            if syscall(add_rule, ctypes.c_int(fd), ctypes.c_int(1), ctypes.byref(rule), ctypes.c_uint(0)):
+                return False
+        finally:
+            os.close(root)
         return syscall(restrict_self, ctypes.c_int(fd), ctypes.c_uint(0)) == 0
     finally:
         os.close(fd)
 
 
-def install_socket_filter():
-    """Allow IP sockets, routing queries and UNIX sockets restricted by Landlock."""
+def install_socket_filter(*, private_view=False):
+    """Allow IP sockets, routing queries and UNIX sockets isolated by the filesystem or Landlock."""
     sec = ctypes.CDLL("libseccomp.so.2")
     sec.seccomp_init.argtypes = [ctypes.c_uint32]
     sec.seccomp_init.restype = ctypes.c_void_p
@@ -313,7 +341,7 @@ def install_socket_filter():
     allow_families = {socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK}
     fail = 0x00050000 | errno.EAFNOSUPPORT  # SCMP_ACT_ERRNO
     try:
-        if restrict_unix_sockets(sec.seccomp_syscall_resolve_name):
+        if private_view or restrict_unix_sockets(sec.seccomp_syscall_resolve_name):
             allow_families.add(socket.AF_UNIX)
         sock = sec.seccomp_syscall_resolve_name(b"socket")
         for family in range(64):
@@ -355,25 +383,75 @@ def worker(args):
         command(mount, "-o", "remount,bind,ro", str(launcher_dir))
     if Path("/init").is_file() and "microsoft" in os.uname().release.lower():
         command(mount, "--bind", "/dev/null", "/init")
-    # Keep terminal job control in the caller's shell. The unshare parent forwards
-    # termination to its namespace init and the application takes normal signals.
     os.initgroups(user.pw_name, user.pw_gid)
+    launch(args, user)
+
+
+def launch(args, user, *, shared_cwd=None):
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0):  # PR_SET_NO_NEW_PRIVS
         raise Error("Could not prevent privilege escalation.")
-    install_socket_filter()
+    install_socket_filter(private_view=shared_cwd is not None)
     env = {key: value for key, value in os.environ.items()
            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
            and not key.startswith(("SUDO_", "WSL_INTEROP"))}
     env.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name, PATH=args[0])
+    if shared_cwd is not None:
+        os.chdir(shared_cwd)
+        runtime = Path("/run/user") / str(user.pw_uid)
+        env.update(XDG_RUNTIME_DIR=str(runtime), TMPDIR="/tmp")
+        env["PATH"] = nested_path(Path(user.pw_dir) / ".local/bin", runtime, args[0])
     os.execve(args[1], args[1:], env)
+
+
+def nested_path(directory, runtime, search):
+    """Resolve registered names directly inside the already protected tree."""
+    registry = Registry(directory)
+    shadow = runtime / "bin"
+    shadow.mkdir(mode=0o700, exist_ok=True)
+    names = set()
+    for entry in directory.glob(".yapt-entry-*.json"):
+        name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
+        launcher, original, _ = registry.files(name)
+        if registry.is_launcher(launcher, original) and original.is_file():
+            names.add(name)
+            link = shadow / name
+            try:
+                link.symlink_to(original)
+            except FileExistsError:
+                if not link.is_symlink() or link.readlink() != original:
+                    raise Error(f"Conflicting nested command: {name}.")
+    for link in shadow.iterdir():
+        if link.name not in names and link.is_symlink():
+            link.unlink(missing_ok=True)
+    paths = search.split(os.pathsep)
+    for index, path in enumerate(paths):
+        if os.path.abspath(path) == str(directory):
+            paths.insert(index, str(shadow))
+            break
+    return os.pathsep.join(paths)
+
+
+def enter_session(args, user):
+    if any(stat.S_ISSOCK(os.fstat(fd).st_mode) for fd in (0, 1, 2)):
+        raise Error("Shared mode cannot import socket-backed standard streams.")
+    cwd = os.getcwd()
+    os.initgroups(user.pw_name, user.pw_gid)
+    command(SYSTEMCTL, "start", session.UNIT)
+    session.join(user)
+    pid = os.fork()
+    if pid:
+        sys.exit(session.wait_for_command(pid))
+    os.chroot(session.VIEW)
+    os.chdir("/")
+    launch(args, user, shared_cwd=cwd)
 
 
 def enter(args):
     require_root()
-    invoking_user()
+    user = invoking_user()
     if len(args) < 2 or not Path(args[1]).is_absolute():
         raise Error("Launching an app requires an absolute executable path.")
     if not (RUNTIME / "owned").exists() or any(
@@ -384,6 +462,9 @@ def enter(args):
     command("/usr/sbin/nft", "list", "table", "inet", RULESET, capture=True)
     settings = Settings.load()
     probe(settings, verify_udp=False)
+    if session.OWNER.exists():
+        enter_session(args, user)
+        return
     descriptor = os.open(f"/run/netns/{NS}", os.O_RDONLY | os.O_CLOEXEC)
     try:
         os.setns(descriptor, os.CLONE_NEWNET)
@@ -414,12 +495,33 @@ def check_status():
         command(SYSTEMCTL, "is-active", "--quiet", unit)
     probe(settings)
     print("Services are running and SOCKS5 responded.")
+    if session.OWNER.exists():
+        status = command(SYSTEMCTL, "is-active", session.UNIT, check=False, capture=True)
+        print(f"Shared environment: {status.stdout.strip()} (starts on demand). UNIX sockets use private mounts.")
+    else:
+        print("Per-launch environment. Testing UNIX sockets in a child process...", flush=True)
+        pid = os.fork()
+        if not pid:
+            install_socket_filter()
+            try:
+                with socket.socket(socket.AF_UNIX):
+                    print("Private UNIX sockets enabled by Landlock.", flush=True)
+            except OSError as error:
+                if error.errno != errno.EAFNOSUPPORT:
+                    raise
+                print("UNIX socket creation blocked. Use --shared with bindfs for local daemons.", flush=True)
+            os._exit(0)
+        if os.waitpid(pid, 0)[1]:
+            raise Error("Could not check the UNIX socket policy.")
 
 
 def main(argv):
-    if argv and argv[0] in {"_enter", "_worker", "_network_up", "_network_down", "_relay_ready"}:
+    if argv and argv[0] in {"_enter", "_worker", "_network_up", "_network_down", "_relay_ready", "_session"}:
         if argv[0] == "_enter":
             enter(argv[1:])
+        elif argv[0] == "_session":
+            require_root()
+            session.serve()
         elif argv[0] == "_worker":
             worker(argv[1:])
         elif argv[0] == "_network_up":
@@ -437,6 +539,7 @@ def main(argv):
     install_mode.add_argument("--proxy")
     install_mode.add_argument("--update", action="store_true")
     install.add_argument("--udp-relay")
+    install.add_argument("--shared", action="store_true")
     install.add_argument("--tcp-only", action="store_true")
     install.add_argument("--engine")
     install.add_argument("--units", required=True)
@@ -454,7 +557,7 @@ def main(argv):
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.action == "install":
-        if args.update and any((args.engine, args.udp_relay, args.tcp_only, args.dns, args.dns_name, args.dns_ca)):
+        if args.update and any((args.engine, args.shared, args.udp_relay, args.tcp_only, args.dns, args.dns_name, args.dns_ca)):
             install.error("--update uses the installed engine and network settings")
         if not args.update and not args.engine:
             install.error("--engine is required with --proxy")
