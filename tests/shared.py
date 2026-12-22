@@ -232,6 +232,8 @@ def exercise_shared(run, enable, fixture, v4, payload):
         run("yapt", "status")
         invoke("absent")
         print("Read-only status, restart, explicit stop and on-demand restart passed.")
+        from workspace_check import test_extra_project
+        test_extra_project(run)
         from parallel_profiles import test_parallel
         test_parallel(run, Path(enable[0]).parent, fixture, work, v4, payload)
         print("Shared environment passed: concurrent daemon reuse, SOCKS, DoH, fail-closed, nested command, "

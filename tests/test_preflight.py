@@ -32,6 +32,17 @@ class PreflightTests(unittest.TestCase):
             with self.assertRaises(network.Error):
                 network.Endpoint.parse(f"127.0.0.1:{port}")
 
+    def test_invalid_proxy_input_is_not_echoed(self):
+        with self.assertRaises(network.Error) as error:
+            network.Endpoint.parse("socks5://person:example-secret@127.0.0.1:1080")
+        self.assertNotIn("example-secret", str(error.exception))
+        self.assertIsNone(error.exception.__cause__)
+
+    def test_new_dns_name_must_be_loadable_before_install(self):
+        for name in ("", "two names", "bad\x1bname", "resolver\n", None, 1):
+            with self.subTest(name=name), self.assertRaisesRegex(network.Error, "DNS server TLS name"):
+                network.Settings(self.settings.proxy, None, dns_name=name)
+
     def test_exact_engine_bytes_are_checked_and_cleaned_up_on_error(self):
         def fail(exe, action, flag, config, **kwargs):
             self.assertEqual(Path(exe).read_bytes(), b"candidate")

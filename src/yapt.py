@@ -238,6 +238,29 @@ def admin_lock():
         yield
 
 
+def workspace_command(args):
+    if args.operation == "list":
+        for path in session.workspaces():
+            print(path)
+        return
+    session.workspace_name(args.path)
+    if os.geteuid() != 0:
+        os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN),
+                                  "workspace", args.operation, args.path])
+    with admin_lock():
+        user = invoking_user()
+        if not session.OWNER.is_file() or session.OWNER.read_text().strip() != str(user.pw_uid):
+            raise Error("Use workspace management as the installation user with --shared enabled.")
+        roots = set(session.workspaces())
+        if args.operation == "add":
+            session.check_workspace(Path(args.path))
+            roots.add(args.path)
+        else:
+            roots.discard(args.path)
+        atomic_write(session.WORKSPACES, json.dumps(sorted(roots), indent=2) + "\n", 0o644)
+    print("Workspace list saved. Changes apply to new shared sessions. Running sessions are unchanged.")
+
+
 def configured_settings(args, previous):
     proxy = Endpoint.parse(args.proxy)
     settings = previous.with_proxy(proxy) if previous else Settings(proxy, proxy)
@@ -251,8 +274,6 @@ def configured_settings(args, previous):
     # inherit a custom trust anchor from a different resolver.
     if args.dns is not None or args.dns_name is not None or args.dns_ca:
         dns_name = args.dns_name if args.dns_name is not None else "cloudflare-dns.com"
-        if not dns_name or any(char.isspace() for char in dns_name):
-            raise Error("Specify the DNS server TLS name.")
         dns = Endpoint.parse(args.dns) if args.dns is not None else Endpoint("1.1.1.1", 443)
         settings = replace(settings, dns=dns, dns_name=dns_name,
                            dns_ca=str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
@@ -824,10 +845,17 @@ def main(argv):
             require_root()
             delete_owned()
         return
-    parser = argparse.ArgumentParser(prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.")
+    parser = argparse.ArgumentParser(
+        prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.",
+        epilog="Examples: yapt run -- COMMAND [ARGS...]  |  yapt --profile work doctor --deep")
     commands = parser.add_subparsers(dest="action", required=True)
     profiles.add_commands(commands)
-    install = commands.add_parser("install")
+    workspace = commands.add_parser("workspace", help="Manage extra shared project directories")
+    operations = workspace.add_subparsers(dest="operation", required=True)
+    operations.add_parser("list")
+    for operation in ("add", "remove"):
+        operations.add_parser(operation).add_argument("path")
+    install = commands.add_parser("install", help="Internal installer used by enable.sh")
     install_mode = install.add_mutually_exclusive_group(required=True)
     install_mode.add_argument("--proxy")
     install_mode.add_argument("--update", action="store_true")
@@ -844,23 +872,31 @@ def main(argv):
     install.add_argument("--dns")
     install.add_argument("--dns-name")
     install.add_argument("--dns-ca")
-    proxy = commands.add_parser("proxy").add_subparsers(dest="operation", required=True)
-    proxy.add_parser("status")
-    proxy.add_parser("test").add_argument("endpoint", nargs="?")
-    proxy.add_parser("set").add_argument("endpoint")
-    proxy.add_parser("recover").add_argument("endpoint")
-    add = commands.add_parser("add")
+    proxy = commands.add_parser("proxy", help="Check, switch or restore SOCKS5").add_subparsers(
+        dest="operation", required=True)
+    proxy.add_parser("status", help="Show saved SOCKS5 and DNS settings and relay status")
+    proxy.add_parser("test", help="Check negotiation with a candidate or the saved proxy").add_argument(
+        "endpoint", nargs="?", metavar="IP:PORT")
+    proxy.add_parser("set", help="Change the active proxy and interrupt open connections").add_argument(
+        "endpoint", metavar="IP:PORT")
+    proxy.add_parser("recover", help="Restore a stopped relay on an active network").add_argument(
+        "endpoint", metavar="IP:PORT")
+    add = commands.add_parser("add", help="Register an application launcher")
     add.add_argument("name")
     add.add_argument("executable", nargs="?")
-    for action in ("remove", "repair", "migrate"):
-        commands.add_parser(action).add_argument("name")
-    commands.add_parser("list").add_argument("--json", action="store_true")
-    commands.add_parser("status").add_argument("--json", action="store_true")
-    commands.add_parser("session").add_argument("operation", choices=["stop", "restart"])
-    doctor = commands.add_parser("doctor")
+    for action, help_text in (("remove", "Unregister a launcher"), ("repair", "Restore a launcher"),
+                              ("migrate", "Move a legacy launcher to the dedicated directory")):
+        commands.add_parser(action, help=help_text).add_argument("name")
+    commands.add_parser("list", help="Check registered launchers on PATH").add_argument("--json", action="store_true")
+    commands.add_parser("status", help="Show local state without contacting the proxy").add_argument(
+        "--json", action="store_true")
+    commands.add_parser("session", help="Terminate all programs in a shared session").add_argument(
+        "operation", choices=["stop", "restart"])
+    doctor = commands.add_parser("doctor", help="Test services, SOCKS5 and optional isolation checks")
     doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
-    commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
+    commands.add_parser("run", help="Run a command and its children through the tunnel").add_argument(
+        "command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session"}:
         raise Error("Use --profile with run, doctor, proxy, status or session. Registrations are global.")
@@ -880,6 +916,8 @@ def main(argv):
                 raise Error("Enable --shared as the installation user before managing profiles.")
             profiles.manage(args, user.pw_uid)
         return
+    if args.action == "workspace":
+        return workspace_command(args)
     if args.action == "proxy":
         return proxy_command(args)
     if args.action == "install":

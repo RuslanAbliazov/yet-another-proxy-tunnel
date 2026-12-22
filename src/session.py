@@ -6,9 +6,11 @@ the program itself, after entering the namespaces and dropping privileges.
 """
 import contextlib
 import ctypes
+import json
 import os
 from pathlib import Path
 import pwd
+import re
 import signal
 import socket
 import stat
@@ -54,6 +56,40 @@ MOUNT = "/usr/bin/mount"
 # containing ordinary application files gets its own FUSE inode namespace.
 TREES = ("bin", "etc", "home", "lib", "lib32", "lib64", "libx32", "media",
          "mnt", "opt", "sbin", "srv", "usr", "var", "workspace", "workspaces")
+WORKSPACES = Path("/etc/yapt/workspaces.json")
+RESERVED = {*TREES, "boot", "dev", "proc", "root", "run", "sys", "tmp", "lost+found"}
+
+
+def workspace_name(path):
+    """Only additional top-level directories can extend the private view."""
+    if not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}", path):
+        raise Error("Use one top-level project directory such as /data.")
+    if path[1:] in RESERVED:
+        raise Error(f"{path} is reserved or already handled by the shared environment.")
+    return path[1:]
+
+
+def workspaces():
+    try:
+        values = json.loads(WORKSPACES.read_text())
+    except FileNotFoundError:
+        return []
+    except ValueError as exc:
+        raise Error(f"Invalid workspace configuration in {WORKSPACES}.") from exc
+    if not isinstance(values, list):
+        raise Error(f"Expected a list of directories in {WORKSPACES}.")
+    for path in values:
+        workspace_name(path)
+    return sorted(set(values))
+
+
+def check_workspace(source):
+    try:
+        directory = stat.S_ISDIR(source.lstat().st_mode)
+    except FileNotFoundError:
+        directory = False
+    if not directory:
+        raise Error(f"Expected a real directory at {source}. Restore it or run yapt workspace remove {source}.")
 
 
 def check_dependencies():
@@ -113,21 +149,26 @@ def start_mirrors(user, children):
     The mirrors run outside the application PID namespace.
     """
     pending = set()
-    for name in TREES:
+    extra = [workspace_name(path) for path in workspaces()]
+    for name in (*TREES, *extra):
         source, target = Path("/") / name, VIEW / name
-        if source.is_symlink():
+        if name in extra:
+            check_workspace(source)
+        elif source.is_symlink():
             target.symlink_to(source.readlink())
-        elif source.is_dir():
-            target.mkdir(mode=0o755)
-            os.chown(target, user.pw_uid, user.pw_gid)
-            child = subprocess.Popen(
-                [BINDFS, "-f", "--no-allow-other", "-o", "nosuid,nodev,exec", str(source), str(target)],
-                cwd="/", stdin=subprocess.DEVNULL, user=user.pw_uid, group=user.pw_gid,
-                extra_groups=os.getgrouplist(user.pw_name, user.pw_gid),
-                env={"PATH": ROOT_PATH, "LANG": "C.UTF-8", "HOME": user.pw_dir},
-            )
-            children.append(child)
-            pending.add(str(target))
+            continue
+        elif not source.is_dir():
+            continue
+        target.mkdir(mode=0o755)
+        os.chown(target, user.pw_uid, user.pw_gid)
+        child = subprocess.Popen(
+            [BINDFS, "-f", "--no-allow-other", "-o", "nosuid,nodev,exec", str(source), str(target)],
+            cwd="/", stdin=subprocess.DEVNULL, user=user.pw_uid, group=user.pw_gid,
+            extra_groups=os.getgrouplist(user.pw_name, user.pw_gid),
+            env={"PATH": ROOT_PATH, "LANG": "C.UTF-8", "HOME": user.pw_dir},
+        )
+        children.append(child)
+        pending.add(str(target))
     deadline = time.monotonic() + 10
     while pending:
         if any(child.poll() is not None for child in children):

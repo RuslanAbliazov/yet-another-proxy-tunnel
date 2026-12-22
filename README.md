@@ -11,6 +11,8 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
 
 ## Requirements
 
+From a checkout, run `./check.sh --host --shared` before installation. Omit `--shared` for per-launch checks. Add `--json` for a report containing fixed checks and version numbers. This mode needs no sudo and makes no internet request. It does not read proxy settings. Exit code 1 indicates a missing local prerequisite. Kernel capabilities requiring privileges, actual mounts and proxy connectivity still need testing. The regular `./check.sh` performs an external HTTPS request.
+
 - Linux or WSL2 on x86-64 or ARM64, with systemd, Python 3.10+, `sudo`, and kernel support for network namespaces, veth and nftables TProxy. Tested on Ubuntu 22.04 and 24.04. Works without a TUN device.
 - A trusted SOCKS5 listener with no authentication, reachable from Linux. Default mode also requires SOCKS5 UDP support. Keep the listener on localhost or restrict access to your private network.
 
@@ -42,6 +44,20 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
 
 </details>
 
+## Inspect the preview without installing
+
+In an existing clone, check out a separate directory. This leaves the current branch and installed services alone.
+
+```bash
+git fetch origin refs/heads/integration/next-preview
+git worktree add --detach ../yapt-preview FETCH_HEAD
+cd ../yapt-preview
+./check.sh --host --shared
+/usr/bin/python3 -I -B src/yapt.py --help
+```
+
+Return to the original checkout and use `git worktree remove ../yapt-preview` to remove this copy. Test installation on a disposable VM. Installing from another directory on the same machine would replace the working system version.
+
 ## Quick start
 
 Run the `.sh` scripts from the repository directory. `./enable.sh` uses `sudo` to install `/usr/local/bin/yapt` and its manual, then enables and starts the systemd services. After installation, run `yapt` from any directory to manage or launch apps.
@@ -49,8 +65,9 @@ Run the `.sh` scripts from the repository directory. `./enable.sh` uses `sudo` t
 Clone the repository and run the installer as your regular user. Replace the example address with your SOCKS5 endpoint.
 
 ```bash
-git clone https://github.com/RuslanAbliazov/yet-another-proxy-tunnel.git
-cd yet-another-proxy-tunnel
+git clone --branch integration/next-preview --single-branch https://github.com/RuslanAbliazov/yet-another-proxy-tunnel.git yapt-preview
+cd yapt-preview
+./check.sh --host
 ./enable.sh --proxy 127.0.0.1:1080
 command -v yapt
 ./check.sh
@@ -99,6 +116,12 @@ yapt run -- agy
 ```
 
 In shared mode use the same environment for sign-in and subsequent runs. The host browser follows its own network settings. If credentials do not persist, check which credential store the program uses. The host desktop keyring is outside the shared environment. YAPT never adds application-specific login flags.
+
+## Extra project directories
+
+For a project in `/data/code`, use `yapt workspace add /data` and check `yapt workspace list`. Save your work, then stop the shared session with `sudo systemctl stop yapt-session`. The next launch recreates it with the extra bindfs mirror. **Stopping a session terminates all of its applications.** The list applies to all profiles. Running sessions keep their existing mirrors until stopped. Use `yapt --profile work session stop` for a named session.
+
+Use an existing top-level directory with a simple name. Symlinks, reserved paths such as `/run` and `/tmp`, and already supported trees are refused. The entire tree is available to the same user and edits affect host files. If a directory disappears, new sessions fail to start until it returns or you run `yapt workspace remove /data`. This only removes the saved setting. Changes require administrator authorization.
 
 ## Commands and scripts
 

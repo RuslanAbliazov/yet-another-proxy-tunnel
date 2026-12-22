@@ -26,6 +26,8 @@ jobs:
       - name: Static and unit tests
         run: |
           shellcheck enable.sh disable.sh check.sh
+          ./check.sh --host
+          ./check.sh --host --shared --json
           PYTHONPATH=src /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*.py' -v
       - name: Prepare pinned CLI for the daemon test
         run: |
