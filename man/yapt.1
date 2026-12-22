@@ -208,6 +208,13 @@ Systemd units for the isolated network and relay.
 .TP
 .I yapt-session.service
 On-demand shared environment for the installation user.
+.SH LOCAL PREVIEW
+.B yapt preview PORT [\-\-listen HOST_PORT] [\-\-seconds N]
+temporarily connects a host IPv4 loopback port to a trusted development
+server on 127.0.0.1 inside the running shared session.
+All local users can reach this port. Use only for non-sensitive test content.
+Both ports must be above 1023. The default lifetime is 300 seconds,
+the maximum 3600. Press Ctrl+C to close it. Stop before reusing the port.
 .SH NAMED PROFILES
 With shared mode enabled, use
 .B yapt profile create NAME \-\-proxy IP:PORT

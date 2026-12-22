@@ -75,6 +75,8 @@ def test_parallel(run, root, fixture, work, ip, payload):
                 ids[name] = json.loads(read(proc))
             assert len(ids["team"]) == 5
             assert all(x != y for x, y in zip(ids["team"], ids["personal"])), ids
+            from preview_check import check_selected
+            check_selected(work, "personal", servers["personal"])
             before = status("personal")
             target = "%s:%d" % other.server_address
             original = "%s:%d" % fixture.server_address

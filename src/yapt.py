@@ -369,7 +369,7 @@ def check_engine(settings, binary, certificate):
 
 def read_resources(args):
     sources, units = {}, {}
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py", "preview.py"):
         source = Path(__file__).with_name(name).read_bytes()
         try:
             compile(source, name, "exec")
@@ -892,14 +892,18 @@ def main(argv):
         "--json", action="store_true")
     commands.add_parser("session", help="Terminate all programs in a shared session").add_argument(
         "operation", choices=["stop", "restart"])
+    preview = commands.add_parser("preview", help="Temporarily expose a shared development port on host loopback")
+    preview.add_argument("port", type=int, help="IPv4 loopback port in the running shared session")
+    preview.add_argument("--listen", type=int, default=0, help="Local host port (default: automatic)")
+    preview.add_argument("--seconds", type=int, default=300, help="Lifetime in seconds, up to 3600")
     doctor = commands.add_parser("doctor", help="Test services, SOCKS5 and optional isolation checks")
     doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run", help="Run a command and its children through the tunnel").add_argument(
         "command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session"}:
-        raise Error("Use --profile with run, doctor, proxy, status or session. Registrations are global.")
+    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session", "preview"}:
+        raise Error("Use --profile with run, doctor, proxy, status, preview or session. Registrations are global.")
     if args.action == "profile":
         if args.operation == "list":
             for profile in profiles.configured():
@@ -968,6 +972,10 @@ def main(argv):
         ])
     if args.action == "session":
         return manage_session(args.operation)
+    if args.action == "preview":
+        import asyncio
+        from preview import serve
+        return asyncio.run(serve(args.port, args.listen, args.seconds))
     if args.action in ("status", "list"):
         rows = [] if profiles.current.name else launcher_report(primary, legacy)
         if args.action == "status":

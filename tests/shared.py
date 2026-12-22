@@ -232,6 +232,9 @@ def exercise_shared(run, enable, fixture, v4, payload):
         run("yapt", "status")
         invoke("absent")
         print("Read-only status, restart, explicit stop and on-demand restart passed.")
+        from preview_check import check_preview
+        check_preview(run, work)
+        invoke("absent")
         from workspace_check import test_extra_project
         test_extra_project(run)
         from parallel_profiles import test_parallel
