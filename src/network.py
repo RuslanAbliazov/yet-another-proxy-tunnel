@@ -55,8 +55,9 @@ class Endpoint:
             number = int(port)
             if not separator or not 1 <= number <= 65535 or ip.is_unspecified or ip.is_multicast or getattr(ip, "scope_id", None):
                 raise ValueError
-        except ValueError as exc:
-            raise Error(f"Expected a numeric IP and port, such as 127.0.0.1:1080. Got {value!r}.") from exc
+        except ValueError:
+            # A pasted proxy URL may contain credentials. Do not echo it.
+            raise Error("Expected a numeric IP and port, such as 127.0.0.1:1080. Omit the scheme and credentials.") from None
         return cls(str(ip), number)
 
     def __str__(self):
@@ -75,6 +76,11 @@ class Settings:
     dns_name: str = "cloudflare-dns.com"
     dns_ca: str | None = None
 
+    def __post_init__(self):
+        name = self.dns_name
+        if not isinstance(name, str) or not name or not name.isprintable() or any(c.isspace() for c in name):
+            raise Error("Specify the DNS server TLS name without whitespace or control characters.")
+
     def with_proxy(self, proxy):
         # A relay on the SOCKS address follows it. A distinct pinned relay
         # must still pass the new server's UDP ASSOCIATE check.
@@ -86,8 +92,6 @@ class Settings:
         try:
             data = json.loads(path.read_text())
             name, ca = data["dns_name"], data.get("dns_ca")
-            if not isinstance(name, str) or not name or not name.isprintable() or any(c.isspace() for c in name):
-                raise ValueError("Invalid DNS server name")
             if ca is not None and ca != str(CONFIG / "dns-ca.pem"):
                 raise ValueError("Invalid DNS certificate path")
             return cls(

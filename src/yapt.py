@@ -226,8 +226,6 @@ def configured_settings(args, previous):
     # inherit a custom trust anchor from a different resolver.
     if args.dns is not None or args.dns_name is not None or args.dns_ca:
         dns_name = args.dns_name if args.dns_name is not None else "cloudflare-dns.com"
-        if not dns_name or any(char.isspace() for char in dns_name):
-            raise Error("Specify the DNS server TLS name.")
         dns = Endpoint.parse(args.dns) if args.dns is not None else Endpoint("1.1.1.1", 443)
         settings = replace(settings, dns=dns, dns_name=dns_name,
                            dns_ca=str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
