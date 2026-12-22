@@ -226,6 +226,8 @@ The default checks contact the configured SOCKS5 server and query local routes. 
 
 ## Measure local overhead
 
+Project and home mirrors revalidate names and attributes to handle host edits, deletions and replacements on the next lookup. Directory scans may cost more. This does not guarantee filesystem notifications or coherence for files already open.
+
 With protection running, execute `python3 tests/benchmark.py --runs 5 --files 128` as your regular user. This starts the shared session if needed. The JSON compares median milliseconds for a warm launch of `true`, creating 4 KiB files, checking their size and contents, and replacing them atomically. File timings cover the entire batch and exclude launch time. The test uses temporary data under your home directory and removes it on completion. Every isolated launch checks the configured SOCKS5 proxy. The workload itself makes no internet requests.
 
 Compare results on the same machine. The acceptance tests print `YAPT_BENCHMARK` for information and check file contents independently of the timings.

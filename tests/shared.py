@@ -131,7 +131,32 @@ def exercise_shared(run, enable, fixture, v4, payload):
         assert [event for event in fixture.events if event[0] == "doh"] == before_doh
         for command in ([names[1]], ["yapt", "run", "--", names[1]]):
             run(*command, "from child", cwd=work)
+            # Deleting on the host and immediately recreating from a mirror
+            # used to fail with ENOENT on the second launch.
             (work / "child-ok").unlink()
+        with subprocess.Popen(["yapt", "run", "--", "/usr/bin/python3", "-I", "-u", "-c",
+                               "from pathlib import Path\np = Path('resource')\n"
+                               "for line in __import__('sys').stdin:\n"
+                               " print(p.stat().st_size if p.exists() else -1)"],
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=work) as reader:
+            def observed_size():
+                reader.stdin.write("check\n")
+                reader.stdin.flush()
+                assert select.select([reader.stdout], [], [], 10)[0]
+                return int(reader.stdout.readline())
+            try:
+                assert observed_size() == (work / "resource").stat().st_size
+                (work / "edited").write_text("new")
+                (work / "edited").replace(work / "resource")
+                assert observed_size() == 3
+                (work / "resource").unlink()
+                assert observed_size() == -1
+                (work / "resource").write_text("next to the program")
+                assert observed_size() == (work / "resource").stat().st_size
+            finally:
+                reader.stdin.close()
+                reader.wait(timeout=8)
+        print("Running application observed host replacement, deletion and recreation without sleeps.")
         print("Launcher and explicit run preserved the installed script path and resource.")
         invoke("probe", *addresses, launcher=True)
         assert (work / "child-ok").is_file()
