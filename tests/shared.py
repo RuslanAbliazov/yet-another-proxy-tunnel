@@ -114,6 +114,12 @@ def exercise_shared(run, enable, fixture, v4, payload):
             result = run(*cmd, *args, cwd=work, check=check, stdout=subprocess.PIPE)
             return result.stdout.strip() if check else result.returncode
 
+        # A cold diagnostic starts the real session, then must remove its
+        # private server without stopping other programs in the session.
+        before_doh = [event for event in fixture.events if event[0] == "doh"]
+        result = run("yapt", "doctor", "--deep", cwd=work, capture_output=True)
+        assert "second isolated launch reached" in result.stdout
+        assert [event for event in fixture.events if event[0] == "doh"] == before_doh
         invoke("probe", *addresses, launcher=True)
         assert (work / "child-ok").is_file()
         assert not select.select(traps, [], [], 0.1)[0], "Host socket received app traffic"
@@ -124,6 +130,9 @@ def exercise_shared(run, enable, fixture, v4, payload):
         with ThreadPoolExecutor(max_workers=3) as clients:
             replies = list(clients.map(lambda _: invoke("ask", "pid"), range(3)))
         assert replies == [first] * 3, replies
+        run("yapt", "doctor", "--deep", "--resolve", "diagnostic-shared.acceptance.test", cwd=work)
+        assert ("doh", "diagnostic-shared.acceptance.test") in fixture.events
+        assert invoke("ask", "pid") == first
         answer = run("yapt", "run", "--", "/usr/bin/getent", "ahostsv4", "shared.acceptance.test",
                      cwd=work, stdout=subprocess.PIPE)
         assert v4 in answer.stdout and ("doh", "shared.acceptance.test") in fixture.events

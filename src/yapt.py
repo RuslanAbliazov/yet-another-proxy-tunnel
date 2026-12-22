@@ -212,7 +212,7 @@ def root_install(args):
     LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in ("yapt.py", "network.py", "session.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py"):
         atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
     if not args.update:
         if args.shared:
@@ -568,7 +568,9 @@ def main(argv):
     for action in ("remove", "repair"):
         commands.add_parser(action).add_argument("name")
     commands.add_parser("list")
-    commands.add_parser("doctor")
+    doctor = commands.add_parser("doctor")
+    doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
+    doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.action == "install":
@@ -581,7 +583,16 @@ def main(argv):
         root_install(args)
         return
     if args.action == "doctor":
+        if args.resolve is not None and not args.deep:
+            doctor.error("--resolve requires --deep")
+        if args.resolve is not None and not args.resolve.strip():
+            doctor.error("--resolve requires a name")
+        if args.deep and os.geteuid() == 0:
+            raise Error("Run yapt doctor --deep as your regular user.")
         check_status()
+        if args.deep:
+            from diagnostics import deep_check
+            deep_check(session.OWNER.exists(), args.resolve)
         return
     if os.geteuid() == 0:
         raise Error("Run this command as your regular user.")

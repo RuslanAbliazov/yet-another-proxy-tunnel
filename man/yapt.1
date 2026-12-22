@@ -18,7 +18,7 @@ yapt \- run selected Linux commands through a SOCKS5 proxy
 .I command
 .RI [ argument \ ...]
 .br
-.B yapt doctor
+.B yapt doctor [\-\-deep [\-\-resolve NAME]]
 .SH DESCRIPTION
 .B yapt
 starts a command and its child processes in an isolated Linux network.
@@ -102,6 +102,15 @@ Show the configured SOCKS5 endpoint and UDP mode, then check the
 services and proxy response.
 With UDP enabled, this checks SOCKS5 UDP negotiation.
 Also report the application environment and UNIX socket policy.
+.TP
+.B doctor \-\-deep
+Check launchers and run an isolated test as the installation user.
+Check child IPv4 and IPv6 routes, the DNS stub, network and PID namespaces,
+and host UNIX socket isolation. In shared mode start the session on demand
+and reconnect to a temporary detached server from a second launch.
+Use
+.BI "\-\-resolve " NAME
+to also try a name lookup. Route checks alone do not verify external delivery.
 .SH INSTALLATION AND UPDATES
 Run the following scripts from the repository as a regular user.
 They invoke

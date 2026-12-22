@@ -329,6 +329,8 @@ def exercise(directory, engine):
                 listener.listen()
                 run(str(launcher), "unix", str(host_socket))
             run(str(launcher), "netlink")
+            run("yapt", "doctor", "--deep", "--resolve", "doctor.acceptance.test")
+            require(("doh", "doctor.acceptance.test") in fixture.events, "Doctor missed isolated DoH")
             run("yapt", "run", "--", "/usr/sbin/ip", "link", "show", "dev", "lo")
             with host_traps() as (tcp, udp):
                 with subprocess.Popen([str(launcher), "hold"], text=True, stdin=subprocess.PIPE,
@@ -341,6 +343,8 @@ def exercise(directory, engine):
                         require(ask_client(held, HOST, tcp.getsockname()[1]) == "blocked", "Direct TCP bypass")
                         require(ask_client(held, HOST, udp.getsockname()[1], "udp") == "blocked", "Direct UDP bypass")
                         run("sudo", "-n", "systemctl", "stop", "yapt-relay.service")
+                        require(run("yapt", "doctor", "--deep", check=False).returncode != 0,
+                                "Doctor accepted a stopped relay")
                         require(ask_client(held, HOST, tcp.getsockname()[1]) == "blocked", "Relay stop opened direct access")
                         marker = directory / "must-not-execute"
                         status = run(str(launcher), "marker", str(marker), check=False, capture_output=True)

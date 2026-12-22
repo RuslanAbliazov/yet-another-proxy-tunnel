@@ -154,6 +154,12 @@ yapt list
 
 `--update` keeps your saved proxy, UDP and DNS settings, app registrations, autostart and installed sing-box. Running services restart. Restart any open isolated apps to reconnect. If protection was disabled, it stays disabled. Run `./check.sh` when protection is enabled.
 
+## Test an isolated launch
+
+Run `yapt doctor --deep` as your regular user from a directory where you intend to work. It checks registered launchers and starts a small test process through `yapt run`. It checks network and PID namespaces, both IP routes from child processes, the DNS stub and isolation from two temporary host UNIX sockets. In shared mode this starts the session if needed. A separate invocation must reconnect to a temporary detached server. The server exits after one reply or a short timeout.
+
+The default checks contact the configured SOCKS5 server and query local routes. To also resolve a name, use `yapt doctor --deep --resolve example.com`. A successful lookup may use a cache. Use `./check.sh` to verify a real HTTPS request and the public IPv4 address. A failed check returns a nonzero exit code.
+
 ## Limits and troubleshooting
 
 - Protection applies when you use a registered launcher or `yapt run`. An explicit path to the original binary, an already running program, and Windows applications use their own network paths.
