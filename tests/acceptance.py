@@ -145,7 +145,8 @@ class Handler(socketserver.BaseRequestHandler):
                 b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                 + str(len(PAYLOAD)).encode() + b"\r\n\r\n" + PAYLOAD
             )
-        elif action == 1 and host == V4 and port == MODEL_PORT and os.environ.get("YAPT_TEST_CLI"):
+        elif action == 1 and host == V4 and port == MODEL_PORT and (
+                os.environ.get("YAPT_TEST_CLI") or os.environ.get("YAPT_TEST_OPENCODE")):
             # This endpoint exists only inside the SOCKS fixture. There is
             # no listening HTTP port or upstream service to fall back to.
             sock.sendall(reply)
