@@ -64,6 +64,14 @@ Changing just the proxy address keeps this mode and its processes.
 Use \-\-per\-launch to return to per-launch isolation.
 .SH COMMANDS
 .TP
+.B workspace list
+List additional top-level directories configured for new shared sessions.
+.TP
+.B workspace add /data | workspace remove /data
+With administrator authorization, add or remove a project directory.
+Changes take effect in new shared sessions. Ordinary file edits affect
+the host. Removing an entry leaves the directory and its files intact.
+.TP
 .B proxy status
 Show the saved endpoint, UDP policy, DNS address, mode and relay state.
 .TP

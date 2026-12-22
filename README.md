@@ -76,6 +76,12 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 - Standard trees including `/home`, `/usr`, `/opt`, `/var`, `/srv` and `/mnt` use bindfs mirrors. Ordinary edits affect the real files. The mirrors give socket paths distinct inodes. This is network isolation and **does not protect your files from the application**. FUSE can affect performance, file watchers and locking. Start from a mirrored directory. Host files in `/tmp` and custom top-level directories may be unavailable.
 - Changing only the proxy address keeps the shared session. Save work before disabling, updating or changing the application mode, DNS settings or UDP policy. Those operations can terminate all shared processes. Use `--per-launch` to return to per-launch isolation.
 
+## Extra project directories
+
+For a project in `/data/code`, use `yapt workspace add /data` and check `yapt workspace list`. Save your work, then stop the shared session with `sudo systemctl stop yapt-session`. The next launch recreates it with the extra bindfs mirror. **Stopping a session terminates all of its applications.** Adding or removing a directory leaves running sessions unchanged.
+
+Use an existing top-level directory with a simple name. Symlinks, reserved paths such as `/run` and `/tmp`, and already supported trees are refused. The entire tree is available to the same user and edits affect host files. If a directory disappears, new sessions fail to start until it returns or you run `yapt workspace remove /data`. This only removes the saved setting. Changes require administrator authorization.
+
 ## Commands and scripts
 
 | `yapt` command | What it does |

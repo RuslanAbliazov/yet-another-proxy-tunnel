@@ -201,6 +201,8 @@ def exercise_shared(run, enable, fixture, v4, payload):
         run(enable[0], "--update")
         assert Path("/etc/yapt/session.uid").read_text().strip() == str(os.getuid())
         invoke("absent", launcher=True)
+        from workspace_check import test_extra_project
+        test_extra_project(run)
         print("Shared environment passed: concurrent daemon reuse, SOCKS, DoH, fail-closed, nested command, "
               "signals, private sockets, rename, link and restart.")
 

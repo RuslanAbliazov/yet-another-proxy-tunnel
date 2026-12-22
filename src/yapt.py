@@ -213,6 +213,29 @@ def admin_lock():
         yield
 
 
+def workspace_command(args):
+    if args.operation == "list":
+        for path in session.workspaces():
+            print(path)
+        return
+    session.workspace_name(args.path)
+    if os.geteuid() != 0:
+        os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN),
+                                  "workspace", args.operation, args.path])
+    with admin_lock():
+        user = invoking_user()
+        if not session.OWNER.is_file() or session.OWNER.read_text().strip() != str(user.pw_uid):
+            raise Error("Use workspace management as the installation user with --shared enabled.")
+        roots = set(session.workspaces())
+        if args.operation == "add":
+            session.check_workspace(Path(args.path))
+            roots.add(args.path)
+        else:
+            roots.discard(args.path)
+        atomic_write(session.WORKSPACES, json.dumps(sorted(roots), indent=2) + "\n", 0o644)
+    print("Workspace list saved. Changes apply to new shared sessions. Running sessions are unchanged.")
+
+
 def configured_settings(args, previous):
     proxy = Endpoint.parse(args.proxy)
     settings = previous.with_proxy(proxy) if previous else Settings(proxy, proxy)
@@ -666,6 +689,11 @@ def main(argv):
         return
     parser = argparse.ArgumentParser(prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.")
     commands = parser.add_subparsers(dest="action", required=True)
+    workspace = commands.add_parser("workspace", help="Manage extra shared project directories")
+    operations = workspace.add_subparsers(dest="operation", required=True)
+    operations.add_parser("list")
+    for operation in ("add", "remove"):
+        operations.add_parser(operation).add_argument("path")
     install = commands.add_parser("install")
     install_mode = install.add_mutually_exclusive_group(required=True)
     install_mode.add_argument("--proxy")
@@ -698,6 +726,8 @@ def main(argv):
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.action == "workspace":
+        return workspace_command(args)
     if args.action == "proxy":
         return proxy_command(args)
     if args.action == "install":
