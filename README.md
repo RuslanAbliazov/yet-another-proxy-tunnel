@@ -9,6 +9,8 @@ Send selected Linux commands through an existing SOCKS5 proxy, even if they have
 
 ## Requirements
 
+From a checkout, run `./check.sh --host --shared` before installation. Omit `--shared` for per-launch checks. Add `--json` for a report containing fixed checks and version numbers. This mode needs no sudo and makes no internet request. It does not read proxy settings. Exit code 1 indicates a missing local prerequisite. Kernel capabilities requiring privileges, actual mounts and proxy connectivity still need testing. The regular `./check.sh` performs an external HTTPS request.
+
 - Linux or WSL2 on x86-64 or ARM64, with systemd, Python 3.10+, `sudo`, and kernel support for network namespaces, veth and nftables TProxy. Tested on Ubuntu 22.04 and 24.04. Works without a TUN device.
 - A trusted SOCKS5 listener with no authentication, reachable from Linux. Default mode also requires SOCKS5 UDP support. Keep the listener on localhost or restrict access to your private network.
 
