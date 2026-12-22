@@ -115,6 +115,11 @@ def exercise_shared(run, enable, fixture, v4, payload):
             result = run(*cmd, *args, cwd=work, check=check, stdout=subprocess.PIPE)
             return result.stdout.strip() if check else result.returncode
 
+        snapshot = json.loads(run("yapt", "status", "--json", capture_output=True).stdout)
+        assert snapshot["mode"] == "shared" and snapshot["local_checks_passed"]
+        assert snapshot["services"]["yapt-session.service"] == "inactive"
+        assert all(app["state"] == "active" for app in json.loads(
+            run("yapt", "list", "--json", capture_output=True).stdout))
         # A cold diagnostic starts the real session, then must remove its
         # private server without stopping other programs in the session.
         before_doh = [event for event in fixture.events if event[0] == "doh"]
@@ -201,6 +206,14 @@ def exercise_shared(run, enable, fixture, v4, payload):
         run(enable[0], "--update")
         assert Path("/etc/yapt/session.uid").read_text().strip() == str(os.getuid())
         invoke("absent", launcher=True)
+        invoke("start", v4)
+        run("yapt", "session", "restart")
+        invoke("absent")
+        run("yapt", "session", "stop")
+        assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
+        run("yapt", "status")
+        invoke("absent")
+        print("Read-only status, restart, explicit stop and on-demand restart passed.")
         print("Shared environment passed: concurrent daemon reuse, SOCKS, DoH, fail-closed, nested command, "
               "signals, private sockets, rename, link and restart.")
 

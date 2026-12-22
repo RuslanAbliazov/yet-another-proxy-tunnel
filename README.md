@@ -84,6 +84,10 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 | `yapt remove NAME` | Unregister one app and restore its normal launch. Other registered apps stay protected. |
 | `yapt migrate NAME` | Move a legacy registration to the separate launcher directory after checking the installed binary. |
 | `yapt repair NAME` | Restore a launcher replaced by an app update and save the replaced file alongside it. |
+| `yapt status [--json]` | Inspect services, configuration and launchers locally. An idle shared session is healthy. Use `doctor` to contact the proxy. |
+| `yapt list --json` | Return name, legacy flag and status for each launcher. A nonzero exit indicates a broken registration. |
+| `yapt session stop` | Stop **all** shared apps. The next protected launch starts a fresh session. |
+| `yapt session restart` | Terminate **all** shared apps and start an empty session. Both session commands use sudo and retain saved settings. |
 | `yapt list` | List registrations and check that each command resolves to its launcher. |
 | `yapt run -- COMMAND [ARG...]` | Run a command once through the proxy without registering it. |
 | `yapt doctor` | Show the SOCKS5 address and UDP mode, then check both services and the SOCKS5 handshake. |

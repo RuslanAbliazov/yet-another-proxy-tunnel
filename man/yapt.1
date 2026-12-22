@@ -112,7 +112,17 @@ Clear the shell command cache after migration.
 Restore a registered launcher after an external update replaces it.
 The replaced file is saved beside the launcher. The old target stays registered.
 .TP
-.B list
+.B status [\-\-json]
+Report local service state, configuration and launcher health without
+contacting the proxy. An inactive on-demand session is normal.
+Returns nonzero if local checks fail.
+.TP
+.B session stop | restart
+Stop all programs in the shared session with sudo. Restart creates a fresh
+session immediately. Stop leaves it inactive until the next launch.
+Saved settings and files survive both operations.
+.TP
+.B list [\-\-json]
 List registered commands and check that each launcher is active in
 .BR PATH .
 Use

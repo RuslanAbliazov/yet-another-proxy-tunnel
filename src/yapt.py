@@ -97,6 +97,8 @@ class Registry:
         with self.locked():
             if entry.exists():
                 if self.ready(target, original):
+                    if shutil.which(name) != str(target):
+                        raise Error(f"Existing launcher is shadowed. Put {self.directory} first in PATH.")
                     return
                 raise Error(f"Launcher {target} changed. Run yapt repair {name} first.")
             if os.path.lexists(original):
@@ -181,12 +183,30 @@ class Registry:
                 print(f"The launcher will keep using {original}.")
             atomic_write(target, self.launch_script(original), 0o755)
 
-    def list(self):
+    def inspect(self):
         for entry in sorted(self.directory.glob(".yapt-entry-*.json")):
             name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
             target, original, _ = self.files(name)
-            protected = self.ready(target, original) and shutil.which(name) == str(target)
-            yield name, protected
+            try:
+                if not target.is_file():
+                    reason = "launcher-missing"
+                elif not self.is_launcher(target, original) or not os.access(target, os.X_OK):
+                    reason = "launcher-changed"
+                elif not original.is_file():
+                    reason = "program-missing"
+                elif not os.access(original, os.X_OK):
+                    reason = "program-not-executable"
+                elif shutil.which(name) != str(target):
+                    reason = "path-shadowed"
+                else:
+                    reason = "active"
+            except OSError:
+                reason = "unreadable"
+            yield {"name": name, "legacy": not self.dedicated, "state": reason}
+
+    def list(self):
+        for row in self.inspect():
+            yield row["name"], row["state"] == "active"
 
 
 def registries(home):
@@ -616,6 +636,72 @@ def relay_ready():
     raise Error("sing-box did not open the expected IPv4 and IPv6 TCP and UDP sockets.")
 
 
+def launcher_report(primary, legacy):
+    return sorted([*primary.inspect(), *legacy.inspect()], key=lambda row: row["name"])
+
+
+def print_launchers(rows):
+    advice = {
+        "active": "launcher active",
+        "launcher-missing": "launcher missing, run yapt repair",
+        "launcher-changed": "launcher changed, inspect the replacement before repair",
+        "program-missing": "program missing, check the installation",
+        "program-not-executable": "program is not executable",
+        "path-shadowed": "put the launcher directory first in PATH and clear the shell cache",
+        "unreadable": "check file permissions",
+    }
+    for row in rows:
+        message = advice[row["state"]]
+        if row["legacy"] and row["state"] == "launcher-changed":
+            message = "inspect the replacement before running yapt migrate"
+        print(f"{row['name']}\t{message}")
+
+
+def local_status(rows, as_json):
+    """Read-only snapshot. Never start a daemon or contact an external service."""
+    settings = Settings.load()
+    shared = session.OWNER.exists()
+    services = {}
+    for unit in (NETWORK, RELAY, session.UNIT):
+        output = command(SYSTEMCTL, "is-active", unit, check=False, capture=True)
+        services[unit] = output.stdout.strip() or "unknown"
+    owned = (RUNTIME / "owned").is_file()
+    owner_ok = not shared or session.OWNER.read_text().strip() == str(os.getuid())
+    ok = (owned and owner_ok and services[NETWORK] == services[RELAY] == "active"
+          and (not shared or services[session.UNIT] in ("active", "inactive"))
+          and all(row["state"] == "active" for row in rows))
+    summary = {"mode": "shared" if shared else "per-launch", "services": services,
+               "proxy": str(settings.proxy), "udp": str(settings.udp) if settings.udp else None,
+               "dns": str(settings.dns), "owned": owned, "owner_ok": owner_ok,
+               "local_checks_passed": ok, "launchers": rows}
+    if as_json:
+        print(json.dumps(summary, sort_keys=True))
+    else:
+        print(f"Mode: {summary['mode']} | SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked'}")
+        for unit, state in services.items():
+            print(f"{unit}\t{state}")
+        if not owned:
+            print("Network ownership marker missing.")
+        if not owner_ok:
+            print("The shared session belongs to a different user.")
+        print_launchers(rows)
+        print("Local checks only. Use yapt doctor --deep to test an isolated launch.")
+    return int(not ok)
+
+
+def manage_session(operation):
+    if not session.OWNER.is_file() or session.OWNER.read_text().strip() != str(os.getuid()):
+        raise Error("Run this as the installation user in shared mode.")
+    if operation == "restart":
+        if not relay_active():
+            raise Error("Relay inactive. Enable the tunnel before restarting the session.")
+        session.check_dependencies()
+    print("Terminating all processes in the shared session.", flush=True)
+    # Use normal administrator authorization. No change to launcher sudoers.
+    os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/flock", "/run/yapt-admin.lock",
+                              SYSTEMCTL, operation, session.UNIT])
+
+
 def check_status():
     settings = Settings.load()
     print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked, DNS uses DoH'}")
@@ -692,7 +778,9 @@ def main(argv):
     add.add_argument("executable", nargs="?")
     for action in ("remove", "repair", "migrate"):
         commands.add_parser(action).add_argument("name")
-    commands.add_parser("list")
+    commands.add_parser("list").add_argument("--json", action="store_true")
+    commands.add_parser("status").add_argument("--json", action="store_true")
+    commands.add_parser("session").add_argument("operation", choices=["stop", "restart"])
     doctor = commands.add_parser("doctor")
     doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
@@ -746,17 +834,17 @@ def main(argv):
             "sudo", "-n", "--", str(ENTRY), os.environ.get("PATH", os.defpath),
             os.path.abspath(executable), *arguments[1:],
         ])
-    if args.action == "list":
-        results = sorted([*primary.list(), *legacy.list()])
-        for name, protected in results:
-            if protected:
-                status = "launcher active"
-            elif legacy.files(name)[2].exists():
-                status = "check PATH and the legacy executable before running yapt migrate"
-            else:
-                status = "check PATH and executable permissions or run yapt repair"
-            print(f"{name}\t{status}")
-        return int(any(not protected for _, protected in results))
+    if args.action == "session":
+        return manage_session(args.operation)
+    if args.action in ("status", "list"):
+        rows = launcher_report(primary, legacy)
+        if args.action == "status":
+            return local_status(rows, args.json)
+        if args.json:
+            print(json.dumps(rows, sort_keys=True))
+        else:
+            print_launchers(rows)
+        return int(any(row["state"] != "active" for row in rows))
     if args.action == "migrate":
         legacy.remove(args.name, migrate_to=primary)
         print(f"Migrated {args.name}. Run hash -r or open a new terminal, then check yapt list.")
