@@ -9,6 +9,9 @@ yapt \- run selected Linux commands through a SOCKS5 proxy
 .B yapt remove
 .I name
 .br
+.B yapt migrate
+.I name
+.br
 .B yapt repair
 .I name
 .br
@@ -18,7 +21,7 @@ yapt \- run selected Linux commands through a SOCKS5 proxy
 .I command
 .RI [ argument \ ...]
 .br
-.B yapt doctor
+.B yapt doctor [\-\-deep [\-\-resolve NAME]]
 .SH DESCRIPTION
 .B yapt
 starts a command and its child processes in an isolated Linux network.
@@ -56,13 +59,29 @@ Host files under /tmp and custom top-level directories may be unavailable.
 .PP
 Stop all shared programs with
 .B sudo systemctl stop yapt-session.service .
-Updates, reconfiguration and disabling also terminate shared processes.
-Use \-\-shared again when changing the proxy to keep this mode.
+Updates, disabling and full reconfiguration can terminate shared processes.
+Changing just the proxy address keeps this mode and its processes.
+Use \-\-per\-launch to return to per-launch isolation.
 .SH COMMANDS
+.TP
+.B proxy status
+Show the saved endpoint, UDP policy, DNS address, mode and relay state.
+.TP
+.BI "proxy test [" IP:PORT ]
+Test SOCKS5 negotiation with a candidate or the current proxy.
+For UDP, also check the advertised relay. No settings change.
+.TP
+.BI "proxy set " IP:PORT
+Change the upstream of an active tunnel using sudo. The program checks the
+candidate and configuration before stopping the relay. Applications survive
+the switch but network connections are interrupted.
+If activation fails, inspect proxy status and run
+.B ./enable.sh \-\-proxy IP:PORT
+with the intended address to restore service.
 .TP
 .BI "add " name " [" executable ]
 Register a launcher in
-.IR ~/.local/bin .
+.IR ~/.local/share/yapt/bin .
 If
 .I executable
 is omitted, resolve
@@ -70,7 +89,7 @@ is omitted, resolve
 using
 .BR PATH .
 To use the launcher by name, put
-.I ~/.local/bin
+.I ~/.local/share/yapt/bin
 before the original executable's directory in
 .B PATH
 and open a new shell or clear its command cache.
@@ -82,9 +101,16 @@ If your shell cached the launcher path, run
 .B hash \-r
 or open a new terminal.
 .TP
+.BI "migrate " name
+Move a legacy registration from ~/.local/bin after putting the new
+launcher directory first in PATH. Inspect any replacement first.
+For in-place registrations the current executable is kept and an older
+backup is saved separately. Aliases retain the configured executable path.
+Clear the shell command cache after migration.
+.TP
 .BI "repair " name
 Restore a registered launcher after an external update replaces it.
-The replaced file is saved beside the launcher.
+The replaced file is saved beside the launcher. The old target stays registered.
 .TP
 .B list
 List registered commands and check that each launcher is active in
@@ -102,6 +128,15 @@ Show the configured SOCKS5 endpoint and UDP mode, then check the
 services and proxy response.
 With UDP enabled, this checks SOCKS5 UDP negotiation.
 Also report the application environment and UNIX socket policy.
+.TP
+.B doctor \-\-deep
+Check launchers and run an isolated test as the installation user.
+Check child IPv4 and IPv6 routes, the DNS stub, network and PID namespaces,
+and host UNIX socket isolation. In shared mode start the session on demand
+and reconnect to a temporary detached server from a second launch.
+Use
+.BI "\-\-resolve " NAME
+to also try a name lookup. Route checks alone do not verify external delivery.
 .SH INSTALLATION AND UPDATES
 Run the following scripts from the repository as a regular user.
 They invoke
@@ -110,8 +145,10 @@ when needed.
 .TP
 .BI "./enable.sh \-\-proxy " IP:PORT
 Install the command and start protection, or change the shared proxy.
-All registered launchers use the new proxy on their next invocation.
-Restart any isolated commands that were already running.
+An address-only change preserves DNS, the custom CA, UDP policy and application mode.
+Use \-\-udp to restore UDP on the proxy address. Distinct UDP endpoints
+are preserved until explicitly changed. When changing the DNS server,
+provide all required DNS options together.
 Use
 .B \-\-tcp\-only
 if the proxy lacks UDP support, or
@@ -144,7 +181,7 @@ Failed checks and launch errors return a nonzero status.
 .I /etc/yapt/settings.json
 System-wide proxy and DNS settings.
 .TP
-.I ~/.local/bin/
+.I ~/.local/share/yapt/bin/
 Launchers and registration records for the installation user.
 .TP
 .IR yapt-network.service ", " yapt-relay.service

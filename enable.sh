@@ -22,7 +22,7 @@ while (($#)); do
             esac
             shift 2
             ;;
-        --tcp-only|--shared)
+        --tcp-only|--udp|--shared|--per-launch)
             install_args+=("$1")
             shift
             ;;
@@ -32,7 +32,7 @@ while (($#)); do
             ;;
         -h|--help)
             printf '%s\n' \
-                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--shared] [--udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
+                'Usage: ./enable.sh --proxy IP:PORT [--app NAME] [--shared | --per-launch] [--udp | --udp-relay IP:PORT | --tcp-only] [--sing-box /path/to/binary]' \
                 '       ./enable.sh --update'
             exit
             ;;
@@ -54,6 +54,13 @@ if "$update"; then
     fi
 elif [[ -z "$proxy" ]]; then
     printf '%s\n' 'Specify a SOCKS5 endpoint with --proxy IP:PORT. See ./enable.sh --help.' >&2
+    exit 2
+fi
+
+# A new launcher must win command lookup before the application is installed.
+if [[ -n "$app" && ! -e "$HOME/.local/bin/.yapt-entry-$app.json" &&
+      ":${PATH}:" != *":$HOME/.local/share/yapt/bin:"* ]]; then
+    printf '%s\n' 'Put ~/.local/share/yapt/bin first in PATH before using --app.' >&2
     exit 2
 fi
 
@@ -96,5 +103,5 @@ sudo -- /usr/bin/python3 -I "$source_dir/src/yapt.py" install \
 if [[ -n "$app" ]]; then
     /usr/local/bin/yapt add "$app"
 fi
-sudo -- /usr/bin/systemctl enable --now yapt-relay.service
+sudo -- /usr/bin/flock /run/yapt-admin.lock /usr/bin/systemctl enable --now yapt-relay.service
 /usr/local/bin/yapt doctor

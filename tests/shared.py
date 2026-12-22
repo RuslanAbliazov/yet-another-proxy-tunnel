@@ -1,4 +1,5 @@
 """Generic client/server exercises for the disposable-host acceptance suite."""
+import json
 import os
 from pathlib import Path
 import signal
@@ -91,7 +92,7 @@ def exercise_shared(run, enable, fixture, v4, payload):
         nested.chmod(0o755)
         names = ["yapt-session-test", "yapt-nested-test"]
         proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
-        run(*enable, "--proxy", proxy, "--shared")
+        run(*enable, "--proxy", proxy, "--shared", "--udp")
         run("yapt", "add", names[0], str(client))
         stack.callback(run, "yapt", "remove", names[0], check=False)
         run("yapt", "add", names[1], str(nested))
@@ -114,6 +115,12 @@ def exercise_shared(run, enable, fixture, v4, payload):
             result = run(*cmd, *args, cwd=work, check=check, stdout=subprocess.PIPE)
             return result.stdout.strip() if check else result.returncode
 
+        # A cold diagnostic starts the real session, then must remove its
+        # private server without stopping other programs in the session.
+        before_doh = [event for event in fixture.events if event[0] == "doh"]
+        result = run("yapt", "doctor", "--deep", cwd=work, capture_output=True)
+        assert "second isolated launch reached" in result.stdout
+        assert [event for event in fixture.events if event[0] == "doh"] == before_doh
         invoke("probe", *addresses, launcher=True)
         assert (work / "child-ok").is_file()
         assert not select.select(traps, [], [], 0.1)[0], "Host socket received app traffic"
@@ -124,12 +131,49 @@ def exercise_shared(run, enable, fixture, v4, payload):
         with ThreadPoolExecutor(max_workers=3) as clients:
             replies = list(clients.map(lambda _: invoke("ask", "pid"), range(3)))
         assert replies == [first] * 3, replies
+        run("yapt", "doctor", "--deep", "--resolve", "diagnostic-shared.acceptance.test", cwd=work)
+        assert ("doh", "diagnostic-shared.acceptance.test") in fixture.events
+        assert invoke("ask", "pid") == first
         answer = run("yapt", "run", "--", "/usr/bin/getent", "ahostsv4", "shared.acceptance.test",
                      cwd=work, stdout=subprocess.PIPE)
         assert v4 in answer.stdout and ("doh", "shared.acceptance.test") in fixture.events
         before = fixture.events.count(("tcp", v4))
         assert invoke("ask", "get").encode() == payload
         assert fixture.events.count(("tcp", v4)) > before, "Daemon did not use SOCKS"
+        settings = Path("/etc/yapt/settings.json")
+        original = settings.read_bytes()
+        def service_pid(unit):
+            return run("systemctl", "show", "-p", "MainPID", "--value", unit,
+                       capture_output=True).stdout.strip()
+
+        session_pid = service_pid("yapt-session")
+        relay_pid = service_pid("yapt-relay")
+        with type(fixture)(fixture.tls) as other:
+            address = f"{other.server_address[0]}:{other.server_address[1]}"
+            other.offline.set()
+            for operation in ("test", "set"):
+                assert run("yapt", "proxy", operation, address, check=False).returncode != 0
+            assert run(enable[0], "--proxy", address, check=False).returncode != 0
+            assert settings.read_bytes() == original and service_pid("yapt-relay") == relay_pid
+            assert invoke("ask", "get").encode() == payload
+            other.offline.clear()
+            run("yapt", "proxy", "test", address)
+            assert settings.read_bytes() == original
+            run("yapt", "proxy", "set", address)
+            assert address in run("yapt", "proxy", "status", capture_output=True).stdout
+            assert json.loads(settings.read_bytes()) == {**json.loads(original), "proxy": address, "udp": address}
+            assert service_pid("yapt-session") == session_pid and invoke("ask", "pid") == first
+            assert invoke("ask", "get").encode() == payload and ("tcp", v4) in other.events
+            run("yapt", "run", "--", "/usr/bin/getent", "ahostsv4", "live.acceptance.test", cwd=work)
+            assert ("doh", "live.acceptance.test") in other.events
+            run("yapt", "run", "--", "/usr/bin/python3", "-I", "-c",
+                "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(4); "
+                "s.sendto(b'probe',(sys.argv[1],43911)); assert s.recv(32)==b'echo:probe'", v4, cwd=work)
+            assert ("udp", v4, 43911) in other.events
+            run(enable[0], "--proxy", proxy)
+            assert settings.read_bytes() == original and service_pid("yapt-session") == session_pid
+            assert invoke("ask", "pid") == first and invoke("ask", "get").encode() == payload
+            print("Live switch passed: bad proxy rejected, daemon retained, TCP/UDP/DoH moved.")
         # Use an already admitted process to exercise the application data
         # path while the launcher would refuse a fresh admission.
         with subprocess.Popen(["yapt", "run", "--", "/bin/sh"], cwd=work, text=True,
@@ -149,7 +193,7 @@ def exercise_shared(run, enable, fixture, v4, payload):
                 held.wait(timeout=12)
         if os.environ.get("YAPT_TEST_CLI"):
             from cli_smoke import check_cli
-            check_cli(run, work)
+            check_cli(run, work, fixture.events, v4)
         run(str(Path(enable[0]).with_name("disable.sh")))
         assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
         run(*enable, "--proxy", proxy, "--shared")
