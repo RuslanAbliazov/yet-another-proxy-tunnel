@@ -88,7 +88,10 @@ def exercise_shared(run, enable, fixture, v4, payload):
         client.write_text("#!/usr/bin/python3\n" + Path(__file__).read_text())
         client.chmod(0o755)
         nested = work / "nested"
-        nested.write_text('#!/bin/sh\ntest "$1" = "from child" && touch child-ok\n')
+        (work / "resource").write_text("next to the program")
+        nested.write_text('#!/bin/sh\nset -eu\ntest "${0##*/}" = nested\n'
+                          'test "$(cat "$(dirname "$0")/resource")" = "next to the program"\n'
+                          'test "$1" = "from child" && touch child-ok\n')
         nested.chmod(0o755)
         names = ["yapt-session-test", "yapt-nested-test"]
         proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
@@ -126,6 +129,10 @@ def exercise_shared(run, enable, fixture, v4, payload):
         result = run("yapt", "doctor", "--deep", cwd=work, capture_output=True)
         assert "second isolated launch reached" in result.stdout
         assert [event for event in fixture.events if event[0] == "doh"] == before_doh
+        for command in ([names[1]], ["yapt", "run", "--", names[1]]):
+            run(*command, "from child", cwd=work)
+            (work / "child-ok").unlink()
+        print("Launcher and explicit run preserved the installed script path and resource.")
         invoke("probe", *addresses, launcher=True)
         assert (work / "child-ok").is_file()
         assert not select.select(traps, [], [], 0.1)[0], "Host socket received app traffic"

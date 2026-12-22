@@ -633,7 +633,65 @@ def launch(args, user, *, shared_cwd=None):
                    XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
         search = nested_path(host / ".local/bin", runtime, args[0])
         env["PATH"] = nested_path(host / session.LAUNCHERS, runtime, search, shadow_name="launchers")
-    os.execve(args[1], args[1:], env)
+    executable = program_path(Path(args[1]), Path(user.pw_dir))
+    os.execve(str(executable), [str(executable), *args[2:]], env)
+
+
+def program_path(executable, home):
+    """Undo just the registry link, after entering the view and dropping privileges."""
+    directory = home / session.LAUNCHERS
+    prefix = ".yapt-original-"
+    if executable.parent != directory or not executable.name.startswith(prefix):
+        return executable
+    name = executable.name[len(prefix):]
+    if not APP_NAME.fullmatch(name):
+        return executable
+    try:
+        target = executable.readlink()
+    except OSError as exc:
+        raise Error(f"Cannot read the executable for {name}. Check yapt list.") from exc
+    if not target.is_absolute() or target.parent == directory:
+        raise Error(f"Invalid executable link for {name}. Check yapt list.")
+    return target
+
+
+def nested_script(original):
+    # Resolve the registry pointer on each invocation. Keep user symlinks,
+    # including shims whose behavior depends on the invoked filename.
+    # A final sentinel prevents command substitution stripping newlines.
+    return ("#!/bin/sh\n"
+            f'program=$(/usr/bin/readlink -n -- {shlex.quote(str(original))} && printf .) || exit 126\n'
+            'program=${program%.}\n'
+            'case "$program" in /*) exec "$program" "$@" ;; *) exit 126 ;; esac\n').encode()
+
+
+def same_nested(item, script):
+    try:
+        if item.is_symlink() or not item.is_file():
+            return False
+        with item.open("rb") as stream:
+            return stream.read(len(script) + 1) == script
+    except FileNotFoundError:
+        return False
+
+
+def refresh_nested(shadow, directory, ready):
+    """Only maintain exact copies of our own private wrappers."""
+    for item in shadow.iterdir():
+        if item.name in ready or not APP_NAME.fullmatch(item.name):
+            continue
+        source = directory / f".yapt-original-{item.name}"
+        if same_nested(item, nested_script(source)):
+            item.unlink(missing_ok=True)
+    for name, original in ready.items():
+        item = shadow / name
+        script = nested_script(original)
+        if os.path.lexists(item):
+            if not same_nested(item, script):
+                raise Error(f"Conflicting nested command: {name}.")
+            if os.access(item, os.X_OK):
+                continue
+        atomic_write(item, script, 0o700)
 
 
 def nested_path(directory, runtime, search, *, shadow_name="bin"):
@@ -647,16 +705,22 @@ def nested_path(directory, runtime, search, *, shadow_name="bin"):
     shadow.mkdir(mode=0o700, exist_ok=True)
     if shadow.is_symlink():
         raise Error("Invalid private command directory.")
+    ready = {}
     for entry in directory.glob(".yapt-entry-*.json"):
         name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
         launcher, original, _ = registry.files(name)
         if registry.ready(launcher, original):
+            if shadow_name == "launchers":
+                ready[name] = original
+                continue
             link = shadow / name
             try:
                 link.symlink_to(original)
             except FileExistsError:
                 if not link.is_symlink() or link.readlink() != original:
                     raise Error(f"Conflicting nested command: {name}.")
+    if shadow_name == "launchers":
+        refresh_nested(shadow, directory, ready)
     paths.insert(index, str(shadow))
     return os.pathsep.join(paths)
 

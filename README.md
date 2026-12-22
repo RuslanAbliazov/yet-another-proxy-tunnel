@@ -164,6 +164,8 @@ yapt run -- dig -r @9.9.9.9 -p 9953 example.com. A +notcp +ignore +time=5 +tries
 
 ## Add or remove an app
 
+Dedicated launchers preserve the configured executable path, including version symlinks. A script can locate its resources relative to its own name. Migrate legacy registrations before relying on this behavior.
+
 Try a one-off download without registering a command.
 
 ```bash
