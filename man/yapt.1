@@ -189,6 +189,18 @@ Systemd units for the isolated network and relay.
 .TP
 .I yapt-session.service
 On-demand shared environment for the installation user.
+.SH NAMED PROFILES
+With shared mode enabled, use
+.B yapt profile create NAME \-\-proxy IP:PORT
+then
+.B yapt profile start NAME
+and
+.B yapt \-\-profile NAME run \-\- COMMAND
+for a separate network, loopback, session, and persistent home.
+The user still has access to ordinary host files.
+Use profile list, profile stop NAME and profile remove NAME to manage
+the tunnels. Removal keeps the home and non-login relay account.
+Start profiles manually after a reboot, update or global shutdown.
 .SH EXAMPLES
 .EX
 yapt run \-\- curl \-I https://example.com/

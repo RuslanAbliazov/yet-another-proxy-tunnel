@@ -201,6 +201,8 @@ def exercise_shared(run, enable, fixture, v4, payload):
         run(enable[0], "--update")
         assert Path("/etc/yapt/session.uid").read_text().strip() == str(os.getuid())
         invoke("absent", launcher=True)
+        from parallel_profiles import test_parallel
+        test_parallel(run, Path(enable[0]).parent, fixture, work, v4, payload)
         print("Shared environment passed: concurrent daemon reuse, SOCKS, DoH, fail-closed, nested command, "
               "signals, private sockets, rename, link and restart.")
 

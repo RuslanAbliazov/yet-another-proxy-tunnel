@@ -23,6 +23,11 @@ import time
 # Python isolated mode ignores the script directory; the installed copy is root-owned.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import profiles  # noqa: E402
+
+if __name__ == "__main__":
+    profiles.initialize(sys.argv)
+
 from network import (  # noqa: E402
     CONFIG, ENGINE, HOST4, HOST6, NS, PORT, RULESET, RUNTIME, STUB,
     Endpoint, Error, Settings, command, configure_network, delete_owned, probe, relay_transaction, render_engine,
@@ -34,9 +39,9 @@ LIB = Path("/usr/local/lib/yapt")
 MAIN = LIB / "yapt.py"
 ENTRY = Path("/usr/local/libexec/yapt-enter")
 SYSTEMCTL = "/usr/bin/systemctl"
-RELAY_USER = "yapt-relay"
-RELAY = "yapt-relay.service"
-NETWORK = "yapt-network.service"
+RELAY_USER = profiles.current.account
+RELAY = profiles.current.unit("relay")
+NETWORK = profiles.current.unit("network")
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 
 
@@ -276,7 +281,7 @@ def proxy_command(args):
         endpoint = Endpoint.parse(args.endpoint)
         if os.geteuid() != 0:
             os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN),
-                                      "proxy", "set", str(endpoint)])
+                                      *profiles.current.options, "proxy", "set", str(endpoint)])
         with admin_lock():
             switch_proxy(Settings.load(), endpoint)
         return
@@ -331,7 +336,7 @@ def root_install(args):
     LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py"):
         atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
     if not args.update:
         if shared:
@@ -352,7 +357,8 @@ def root_install(args):
     except KeyError:
         command("/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
                 "--shell", "/usr/sbin/nologin", RELAY_USER)
-    for unit in ("yapt-network.service", "yapt-relay.service", session.UNIT):
+    for unit in (NETWORK, RELAY, session.UNIT, "yapt-network@.service",
+                 "yapt-relay@.service", "yapt-session@.service"):
         target = Path("/etc/systemd/system") / unit
         atomic_write(target, (Path(args.units) / unit).read_bytes(), 0o644)
     atomic_write(ENTRY, f'#!/bin/sh\nexec /usr/bin/python3 -I {MAIN} _enter "$@"\n', 0o755)
@@ -523,7 +529,7 @@ def launch(args, user, *, shared_cwd=None):
         host = Path(user.pw_dir)
         # Keep configuration, PID files and locks separate from host services.
         # This is a persistent settings directory, not a private file vault.
-        home = host / ".local/share/yapt/home"
+        home = profiles.current.home(host)
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         if home.is_symlink() or home.stat().st_uid != user.pw_uid or home.stat().st_mode & 0o077:
             raise Error(f"Expected a private, user-owned directory at {home}.")
@@ -584,13 +590,15 @@ def enter(args):
         raise Error("Launching an app requires an absolute executable path.")
     if not (RUNTIME / "owned").exists() or any(
         command(SYSTEMCTL, "is-active", "--quiet", unit, check=False).returncode
-        for unit in ("yapt-network.service", "yapt-relay.service")
+        for unit in (NETWORK, RELAY)
     ):
         raise Error("Isolation is down. Check the services with yapt doctor.")
     command("/usr/sbin/nft", "list", "table", "inet", RULESET, capture=True)
     settings = Settings.load()
     probe(settings, verify_udp=False)
-    if session.OWNER.exists():
+    if profiles.current.name and (not session.OWNER.is_file() or int(session.OWNER.read_text()) != user.pw_uid):
+        raise Error("This profile is not available to the invoking user.")
+    if profiles.current.name or session.OWNER.exists():
         enter_session(args, user)
         return
     descriptor = os.open(f"/run/netns/{NS}", os.O_RDONLY | os.O_CLOEXEC)
@@ -619,7 +627,7 @@ def relay_ready():
 def check_status():
     settings = Settings.load()
     print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked, DNS uses DoH'}")
-    for unit in ("yapt-network.service", "yapt-relay.service"):
+    for unit in (NETWORK, RELAY):
         command(SYSTEMCTL, "is-active", "--quiet", unit)
     probe(settings)
     print("Services are running and SOCKS5 responded.")
@@ -666,6 +674,7 @@ def main(argv):
         return
     parser = argparse.ArgumentParser(prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.")
     commands = parser.add_subparsers(dest="action", required=True)
+    profiles.add_commands(commands)
     install = commands.add_parser("install")
     install_mode = install.add_mutually_exclusive_group(required=True)
     install_mode.add_argument("--proxy")
@@ -698,6 +707,24 @@ def main(argv):
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "list", "status", "session"}:
+        raise Error("Use --profile with run, doctor or proxy. Registrations belong to the default tunnel.")
+    if args.action == "profile":
+        if args.operation == "list":
+            for profile in profiles.configured():
+                state = command(SYSTEMCTL, "is-active", profile.unit("relay"), check=False,
+                                capture=True).stdout.strip()
+                print(f"{profile.name}\t{state or 'unknown'}")
+            return
+        profiles.validate(args.name)
+        if os.geteuid() != 0:
+            os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN), *argv])
+        with admin_lock():
+            user = invoking_user()
+            if not session.OWNER.exists() or user.pw_uid != int(session.OWNER.read_text()):
+                raise Error("Enable --shared as the installation user before managing profiles.")
+            profiles.manage(args, user.pw_uid)
+        return
     if args.action == "proxy":
         return proxy_command(args)
     if args.action == "install":
@@ -743,7 +770,7 @@ def main(argv):
                     executable = str(original)
                     break
         os.execv("/usr/bin/sudo", [
-            "sudo", "-n", "--", str(ENTRY), os.environ.get("PATH", os.defpath),
+            "sudo", "-n", "--", str(ENTRY), *profiles.current.options, os.environ.get("PATH", os.defpath),
             os.path.abspath(executable), *arguments[1:],
         ])
     if args.action == "list":

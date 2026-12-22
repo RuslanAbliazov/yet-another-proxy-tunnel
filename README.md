@@ -181,3 +181,5 @@ The default checks contact the configured SOCKS5 server and query local routes. 
 The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure, plus shared daemon reuse and host socket isolation. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
 
 [MIT License](LICENSE)
+
+[Concurrent profiles with separate proxies](docs/profiles.md#concurrent-profiles)

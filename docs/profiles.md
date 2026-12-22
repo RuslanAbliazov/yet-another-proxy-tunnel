@@ -1,0 +1,36 @@
+# Одновременные профили
+
+Экспериментальный режим. Сначала обнови установку из этой ветки через `./enable.sh --update` и убедись, что основной туннель включён в режиме `--shared`. Сохрани работу до обновления. Настройки и учётные данные основного профиля автоматически не копируются. Ниже два примера адресов. Замени их на работающие SOCKS5.
+
+```bash
+yapt profile create work --proxy 127.0.0.1:1080
+yapt profile create personal --proxy 127.0.0.1:1081 --tcp-only
+yapt profile start work
+yapt profile start personal
+yapt profile list
+yapt --profile work doctor --deep
+yapt --profile personal doctor --deep
+yapt --profile work run -- curl -fsS https://api.ipify.org
+yapt --profile personal run -- curl -fsS https://api.ipify.org
+```
+
+- Приложению можно передать любые аргументы после `run --`. Без явного `--profile` работают основные настройки. Лаунчеры в обычной оболочке используют основной туннель. Неизвестное имя и выключенный профиль приводят к ошибке.
+- Каждый профиль получает собственные localhost, сетевые правила, процессы, IPC, временные файлы и домашний каталог в `~/.local/share/yapt/profiles/ИМЯ/home`. Профили работают от одного Linux-пользователя и видят его обычные файлы, в том числе через абсолютные пути. Это не граница доверия для файлов и секретов.
+- При создании копируются настройки DNS и при необходимости сертификат CA. UDP по умолчанию использует адрес указанного прокси. Можно задать `--udp-relay IP:PORT` или `--tcp-only`. Для переключения работающего профиля служит `yapt --profile work proxy set 127.0.0.1:1082`.
+- Используй имена из 1–16 строчных латинских букв и цифр, начиная с буквы. Имя `default` зарезервировано. Есть 63 номера для распределения адресов. Реальное число одновременных сессий зависит от ресурсов и доступности сетевых диапазонов.
+- Изменения конфигурации требуют sudo. Включай профили через `profile start` вручную после перезагрузки, обновления или общего отключения. Остановка одного профиля завершает его процессы. `./disable.sh` останавливает все профили.
+
+```bash
+yapt profile stop personal
+yapt profile remove personal
+```
+
+Удаление доступно для остановленного профиля. Остаются файлы пользователя и системная учётная запись ретранслятора без интерактивного входа. При повторном создании под тем же именем прежний домашний каталог снова будет доступен.
+
+## Concurrent profiles
+
+Use a running shared installation. Create, start and check each named tunnel as above. Place `--profile NAME` before `run`, `proxy` or `doctor`. Host launchers still use the default tunnel. Unknown and inactive profiles reject launches.
+
+A profile has its own SOCKS5 endpoint, network, loopback, processes, IPC, temporary files and persistent home. DNS and the optional CA are copied at creation. Default UDP follows the chosen endpoint. Use `--tcp-only` or `--udp-relay IP:PORT` for another UDP policy. All processes share a Linux user and can access that user's files, including other homes via absolute paths.
+
+Names start with a lowercase letter and contain up to 16 lowercase letters or digits. The name `default` is reserved. Up to 63 slots may be allocated, subject to host resources and route conflicts. Use sudo through the CLI for management. Start profiles manually after reboot, update or global shutdown. Stopping the default network also stops all profiles. Removing a stopped profile keeps its private home and dedicated non-login relay account. Recreating a name reuses that home.

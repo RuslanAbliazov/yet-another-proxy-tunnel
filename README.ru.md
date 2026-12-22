@@ -180,3 +180,5 @@ yapt list
 [Тесты в GitHub Actions](.github/workflows/test.yml) проверяют TCP, UDP, DNS и работу при отказе прокси, а также повторное подключение к демону и изоляцию сокетов хоста. [Сообщить о проблеме](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
 
 [Лицензия MIT](LICENSE)
+
+[Одновременные профили с разными прокси](docs/profiles.md)

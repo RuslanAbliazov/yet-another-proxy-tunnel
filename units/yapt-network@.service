@@ -1,0 +1,15 @@
+[Unit]
+Description=YAPT network for profile %i
+Requisite=yapt-network.service
+After=yapt-network.service
+PartOf=yapt-network.service
+Before=yapt-relay@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=yapt-%i
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/yapt/yapt.py --profile %i _network_up
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/yapt/yapt.py --profile %i _network_down

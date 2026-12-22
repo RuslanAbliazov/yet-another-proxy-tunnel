@@ -1,0 +1,99 @@
+"""Two simultaneous SOCKS fixtures, two equal loopback ports, independent lifetimes."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import select
+import subprocess
+
+
+SERVER = """
+import json, os, socket, sys
+from pathlib import Path
+s = socket.socket()
+s.bind(('127.0.0.1', 34567))
+s.listen()
+home = Path.home()
+(home / 'profile-proof').write_text(sys.argv[1])
+print(json.dumps([str(home)] + [os.stat('/proc/self/ns/'+n).st_ino for n in ('pid','ipc','mnt','net')]), flush=True)
+for line in sys.stdin:
+    conn, _ = s.accept()
+    with conn:
+        conn.sendall(sys.argv[1].encode())
+    print('done', flush=True)
+"""
+CLIENT = """
+import socket
+with socket.create_connection(('127.0.0.1',34567),timeout=3) as s:
+    print(s.recv(128).decode())
+"""
+
+
+def test_parallel(run, root, fixture, work, ip, payload):
+    def control(*args, **kwargs):
+        return run("yapt", "profile", *args, **kwargs)
+
+    def use(name, *args, **kwargs):
+        return run("yapt", "--profile", name, *args, cwd=work, **kwargs)
+
+    def read(proc):
+        assert select.select([proc.stdout], [], [], 15)[0], "profile server timed out"
+        return proc.stdout.readline().strip()
+
+    def close(proc):
+        proc.stdin.close()
+        proc.wait(timeout=8)
+
+    assert use("missing", "run", "--", "/bin/true", check=False).returncode
+    with type(fixture)(fixture.tls) as other:
+        owners = {"team": fixture, "personal": other}
+        servers, ids = {}, {}
+        with ExitStack() as stack:
+            for name, proxy in owners.items():
+                endpoint = "%s:%d" % proxy.server_address
+                control("create", name, "--proxy", endpoint)
+                assert control("create", name, "--proxy", endpoint, check=False).returncode
+                assert use(name, "run", "--", "/bin/true", check=False).returncode
+                control("start", name)
+                assert control("remove", name, check=False).returncode
+                use(name, "doctor", "--deep", "--resolve", f"{name}.acceptance.test")
+                assert ("doh", f"{name}.acceptance.test") in proxy.events
+                proc = subprocess.Popen(["yapt", "--profile", name, "run", "--", "/usr/bin/python3",
+                                         "-I", "-c", SERVER, name], cwd=work, text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                stack.callback(close, proc)
+                servers[name] = proc
+                ids[name] = json.loads(read(proc))
+            assert len(ids["team"]) == 5
+            assert all(x != y for x, y in zip(ids["team"], ids["personal"])), ids
+            for name, proxy in owners.items():
+                proc = servers[name]
+                proc.stdin.write("ready\n")
+                proc.stdin.flush()
+                assert use(name, "run", "--", "/usr/bin/python3", "-I", "-c", CLIENT,
+                           capture_output=True).stdout.strip() == name
+                assert read(proc) == "done"
+                old = {n: f.events.count(("tcp", ip)) for n, f in owners.items()}
+                actual = use(name, "run", "--", "/usr/bin/curl", "-q", "--proxy", "", "--max-time", "5",
+                             "-fsS", f"http://{ip}:43910", capture_output=True)
+                assert actual.stdout.encode() == payload
+                for key, server in owners.items():
+                    assert server.events.count(("tcp", ip)) == old[key] + (key == name)
+            other.offline.set()
+            assert use("personal", "run", "--", "/bin/true", check=False).returncode
+            use("team", "run", "--", "/bin/true")
+            other.offline.clear()
+        assert "personal" in control("list", capture_output=True).stdout
+        control("stop", "personal")
+        assert use("personal", "run", "--", "/bin/true", check=False).returncode
+        use("team", "run", "--", "/bin/true")
+        control("start", "personal")
+        assert use("personal", "run", "--", "/bin/cat", str(Path(ids["personal"][0]) / "profile-proof"),
+                   capture_output=True).stdout.strip() == "personal"
+        run(str(root / "disable.sh"))
+        for name in owners:
+            for kind in ("network", "relay", "session"):
+                assert run("systemctl", "is-active", "--quiet", f"yapt-{kind}@{name}", check=False).returncode
+            assert use(name, "run", "--", "/bin/true", check=False).returncode
+            control("remove", name)
+        assert not control("list", capture_output=True).stdout.strip()
+        print("Concurrent profiles passed: equal ports, different daemons, networks, homes, routes and shutdown.")
