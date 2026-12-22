@@ -149,7 +149,7 @@ def exercise_shared(run, enable, fixture, v4, payload):
                 held.wait(timeout=12)
         if os.environ.get("YAPT_TEST_CLI"):
             from cli_smoke import check_cli
-            check_cli(run, work)
+            check_cli(run, work, fixture.events, v4)
         run(str(Path(enable[0]).with_name("disable.sh")))
         assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
         run(*enable, "--proxy", proxy, "--shared")
