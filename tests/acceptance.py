@@ -18,6 +18,7 @@ import threading
 import time
 
 from shared import exercise_shared
+from cli_smoke import MODEL_PORT, serve_model
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "yapt-test-client"
@@ -144,6 +145,11 @@ class Handler(socketserver.BaseRequestHandler):
                 b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                 + str(len(PAYLOAD)).encode() + b"\r\n\r\n" + PAYLOAD
             )
+        elif action == 1 and host == V4 and port == MODEL_PORT and os.environ.get("YAPT_TEST_CLI"):
+            # This endpoint exists only inside the SOCKS fixture. There is
+            # no listening HTTP port or upstream service to fall back to.
+            sock.sendall(reply)
+            serve_model(sock, self.server.events)
         elif action == 1 and host == DNS and port == 443:
             self.server.events.append(("doh-connect", host))
             sock.sendall(reply)
@@ -339,6 +345,8 @@ def exercise(directory, engine):
                 listener.listen()
                 run(str(launcher), "unix", str(host_socket))
             run(str(launcher), "netlink")
+            run("yapt", "doctor", "--deep", "--resolve", "doctor.acceptance.test")
+            require(("doh", "doctor.acceptance.test") in fixture.events, "Doctor missed isolated DoH")
             run("yapt", "run", "--", "/usr/sbin/ip", "link", "show", "dev", "lo")
             with host_traps() as (tcp, udp):
                 with subprocess.Popen([str(launcher), "hold"], text=True, stdin=subprocess.PIPE,
@@ -351,6 +359,8 @@ def exercise(directory, engine):
                         require(ask_client(held, HOST, tcp.getsockname()[1]) == "blocked", "Direct TCP bypass")
                         require(ask_client(held, HOST, udp.getsockname()[1], "udp") == "blocked", "Direct UDP bypass")
                         run("sudo", "-n", "systemctl", "stop", "yapt-relay.service")
+                        require(run("yapt", "doctor", "--deep", check=False).returncode != 0,
+                                "Doctor accepted a stopped relay")
                         require(ask_client(held, HOST, tcp.getsockname()[1]) == "blocked", "Relay stop opened direct access")
                         marker = directory / "must-not-execute"
                         status = run(str(launcher), "marker", str(marker), check=False, capture_output=True)
@@ -393,6 +403,12 @@ def exercise(directory, engine):
                 result = run(str(launcher), "udp", V4, check=False, capture_output=True)
                 require(result.returncode != 0 and ("udp", V4, 43911) not in replacement.events,
                         "TCP-only mode let UDP through")
+                fixture.offline.clear()
+                run(str(ROOT / "enable.sh"), "--proxy", proxy)
+                require(json.loads(Path("/etc/yapt/settings.json").read_bytes()) ==
+                        {**json.loads(saved), "proxy": proxy}, "Address change reset TCP-only or custom DoH")
+                require(run(str(launcher), "udp", V4, check=False, capture_output=True).returncode != 0,
+                        "Switch enabled UDP on a TCP-only tunnel")
             run(str(ROOT / "disable.sh"), APP)
             require(not launcher.exists(), "Explicit removal did not remove the test launcher")
             require(binary.exists(), "Explicit removal altered the original test application")

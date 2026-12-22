@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import ctypes
+from dataclasses import replace
 import errno
 import fcntl
 import json
@@ -24,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from network import (  # noqa: E402
     CONFIG, ENGINE, HOST4, HOST6, NS, PORT, RULESET, RUNTIME, STUB,
-    Endpoint, Error, Settings, command, configure_network, delete_owned, probe, render_engine,
+    Endpoint, Error, Settings, command, configure_network, delete_owned, probe, relay_transaction, render_engine,
 )
 
 import session  # noqa: E402
@@ -34,6 +35,8 @@ MAIN = LIB / "yapt.py"
 ENTRY = Path("/usr/local/libexec/yapt-enter")
 SYSTEMCTL = "/usr/bin/systemctl"
 RELAY_USER = "yapt-relay"
+RELAY = "yapt-relay.service"
+NETWORK = "yapt-network.service"
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 
 
@@ -202,6 +205,93 @@ def invoking_user():
     return pwd.getpwuid(int(value))
 
 
+@contextmanager
+def admin_lock():
+    require_root()
+    with open("/run/yapt-admin.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def configured_settings(args, previous):
+    proxy = Endpoint.parse(args.proxy)
+    settings = previous.with_proxy(proxy) if previous else Settings(proxy, proxy)
+    if args.tcp_only:
+        settings = replace(settings, udp=None)
+    elif args.udp:
+        settings = replace(settings, udp=proxy)
+    elif args.udp_relay:
+        settings = replace(settings, udp=Endpoint.parse(args.udp_relay))
+    # DNS options configure one TLS identity. A new resolver must not silently
+    # inherit a custom trust anchor from a different resolver.
+    if args.dns is not None or args.dns_name is not None or args.dns_ca:
+        dns_name = args.dns_name if args.dns_name is not None else "cloudflare-dns.com"
+        if not dns_name or any(char.isspace() for char in dns_name):
+            raise Error("Specify the DNS server TLS name.")
+        dns = Endpoint.parse(args.dns) if args.dns is not None else Endpoint("1.1.1.1", 443)
+        settings = replace(settings, dns=dns, dns_name=dns_name,
+                           dns_ca=str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
+    return settings
+
+
+def relay_active():
+    return command(SYSTEMCTL, "is-active", "--quiet", RELAY, check=False).returncode == 0
+
+
+def switch_proxy(current, endpoint):
+    """Change only the upstream. Called under admin_lock with an active relay."""
+    if not (RUNTIME / "owned").is_file() or not relay_active():
+        raise Error("The tunnel is inactive. Use ./enable.sh --proxy IP:PORT to enable it.")
+    command(SYSTEMCTL, "is-active", "--quiet", NETWORK)
+    candidate = current.with_proxy(endpoint)
+    probe(candidate)
+    if candidate == current:
+        print(f"SOCKS5 already configured at {endpoint}.")
+        return
+    engine = json.dumps(render_engine(candidate), indent=2) + "\n"
+    with tempfile.NamedTemporaryFile(mode="w", dir=RUNTIME, suffix=".json") as staged:
+        staged.write(engine)
+        staged.flush()
+        command(str(ENGINE), "check", "-c", staged.name, capture=True)
+    rules = relay_transaction(candidate, pwd.getpwnam(RELAY_USER).pw_uid)
+    command("/usr/sbin/nft", "--check", "-f", "-", input=rules, capture=True)
+
+    # The new endpoint is committed before the relay can use it. If activation
+    # fails, leave the relay down. Never silently resume on the old exit.
+    command(SYSTEMCTL, "stop", RELAY)
+    try:
+        atomic_write(CONFIG / "settings.json", json.dumps(candidate.encode(), indent=2) + "\n", 0o644)
+        atomic_write(RUNTIME / "sing-box.json", engine, 0o644)
+        command("/usr/sbin/nft", "-f", "-", input=rules, capture=True)
+        command(SYSTEMCTL, "start", RELAY)
+    except BaseException as exc:
+        command(SYSTEMCTL, "stop", RELAY)
+        raise Error("Switch failed. Relay stopped. Check yapt proxy status and rerun "
+                    f"./enable.sh --proxy IP:PORT to recover. {exc}") from exc
+    print(f"SOCKS5 switched to {endpoint}. Existing network connections were interrupted.")
+
+
+def proxy_command(args):
+    if args.operation == "set":
+        endpoint = Endpoint.parse(args.endpoint)
+        if os.geteuid() != 0:
+            os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN),
+                                      "proxy", "set", str(endpoint)])
+        with admin_lock():
+            switch_proxy(Settings.load(), endpoint)
+        return
+    settings = Settings.load()
+    if args.operation == "test":
+        if args.endpoint:
+            settings = settings.with_proxy(Endpoint.parse(args.endpoint))
+        probe(settings)
+        print(f"SOCKS5 negotiation succeeded at {settings.proxy}.")
+    else:
+        mode = "shared" if session.OWNER.exists() else "per-launch"
+        print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked'} | DNS: {settings.dns}")
+        print(f"Mode: {mode} | Relay: {'active' if relay_active() else 'inactive'}")
+
+
 def root_install(args):
     require_root()
     user = invoking_user()
@@ -209,29 +299,31 @@ def root_install(args):
         raise Error("The current username cannot be used in the launcher sudo rule.")
     if sys.version_info < (3, 10):
         raise Error("YAPT requires Python 3.10 or newer.")
+    if session.OWNER.exists() and int(session.OWNER.read_text()) != user.pw_uid:
+        raise Error("Configure shared mode as the installation user.")
     if args.update:
         if not all(path.is_file() for path in (MAIN, ENGINE, CONFIG / "settings.json")):
             raise Error("No existing installation to update. Run ./enable.sh --proxy IP:PORT first.")
         Settings.load()
-        restart_relay = command(SYSTEMCTL, "is-active", "--quiet", "yapt-relay.service",
-                                check=False).returncode == 0
+        restart_relay = relay_active()
     else:
-        if args.shared:
+        previous = Settings.load() if (CONFIG / "settings.json").is_file() else None
+        shared = session.OWNER.exists() if args.shared is None else args.shared
+        if shared:
             session.check_dependencies()
-        proxy = Endpoint.parse(args.proxy)
-        udp = None if args.tcp_only else Endpoint.parse(args.udp_relay) if args.udp_relay else proxy
-        dns_name = args.dns_name if args.dns_name is not None else "cloudflare-dns.com"
-        if not dns_name or any(char.isspace() for char in dns_name):
-            raise Error("Specify the DNS server TLS name.")
-        dns = Endpoint.parse(args.dns) if args.dns is not None else Endpoint("1.1.1.1", 443)
-        settings = Settings(proxy, udp, dns, dns_name,
-                            str(CONFIG / "dns-ca.pem") if args.dns_ca else None)
+        settings = configured_settings(args, previous)
+        if (previous and MAIN.is_file() and args.engine == str(ENGINE) and not args.dns_ca
+                and settings == previous.with_proxy(settings.proxy)
+                and shared == session.OWNER.exists() and relay_active()):
+            switch_proxy(previous, settings.proxy)
+            return
+        if previous:
+            probe(settings)
+        certificate = Path(args.dns_ca).read_bytes() if args.dns_ca else None
         restart_relay = False
     for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
         if not os.access(executable, os.X_OK):
             raise Error(f"Missing {executable}. See Requirements in the README.")
-    if args.update and session.OWNER.exists() and int(session.OWNER.read_text()) != user.pw_uid:
-        raise Error("Update shared mode as the installation user.")
     manual = args.manual.read_bytes() if args.manual else None
     # Stop an existing instance with its own code before updating installed files.
     if MAIN.exists():
@@ -239,16 +331,16 @@ def root_install(args):
     LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in ("yapt.py", "network.py", "session.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py"):
         atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
     if not args.update:
-        if args.shared:
+        if shared:
             atomic_write(session.OWNER, f"{user.pw_uid}\n", 0o644)
         else:
             session.OWNER.unlink(missing_ok=True)
         atomic_write(ENGINE, Path(args.engine).read_bytes(), 0o755)
-        if args.dns_ca:
-            atomic_write(CONFIG / "dns-ca.pem", Path(args.dns_ca).read_bytes(), 0o644)
+        if certificate is not None:
+            atomic_write(CONFIG / "dns-ca.pem", certificate, 0o644)
         atomic_write(CONFIG / "settings.json", json.dumps(settings.encode(), indent=2) + "\n", 0o644)
     atomic_write(CONFIG / "resolv.conf", f"nameserver {STUB}\noptions timeout:2 attempts:2\n", 0o644)
     nss = Path("/etc/nsswitch.conf").read_text().splitlines()
@@ -578,35 +670,56 @@ def main(argv):
     install_mode = install.add_mutually_exclusive_group(required=True)
     install_mode.add_argument("--proxy")
     install_mode.add_argument("--update", action="store_true")
-    install.add_argument("--udp-relay")
-    install.add_argument("--shared", action="store_true")
-    install.add_argument("--tcp-only", action="store_true")
+    udp_mode = install.add_mutually_exclusive_group()
+    udp_mode.add_argument("--udp-relay")
+    udp_mode.add_argument("--tcp-only", action="store_true")
+    udp_mode.add_argument("--udp", action="store_true")
+    shared_mode = install.add_mutually_exclusive_group()
+    shared_mode.add_argument("--shared", action="store_true", default=None)
+    shared_mode.add_argument("--per-launch", dest="shared", action="store_false")
     install.add_argument("--engine")
     install.add_argument("--units", required=True)
     install.add_argument("--manual", type=Path)
     install.add_argument("--dns")
     install.add_argument("--dns-name")
     install.add_argument("--dns-ca")
+    proxy = commands.add_parser("proxy").add_subparsers(dest="operation", required=True)
+    proxy.add_parser("status")
+    proxy.add_parser("test").add_argument("endpoint", nargs="?")
+    proxy.add_parser("set").add_argument("endpoint")
     add = commands.add_parser("add")
     add.add_argument("name")
     add.add_argument("executable", nargs="?")
     for action in ("remove", "repair", "migrate"):
         commands.add_parser(action).add_argument("name")
     commands.add_parser("list")
-    commands.add_parser("doctor")
+    doctor = commands.add_parser("doctor")
+    doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
+    doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.action == "proxy":
+        return proxy_command(args)
     if args.action == "install":
-        if args.update and any((args.engine, args.shared, args.udp_relay, args.tcp_only, args.dns, args.dns_name, args.dns_ca)):
+        if args.update and any((args.engine, args.shared is not None, args.udp, args.udp_relay,
+                                args.tcp_only, args.dns, args.dns_name, args.dns_ca)):
             install.error("--update uses the installed engine and network settings")
         if not args.update and not args.engine:
             install.error("--engine is required with --proxy")
-        if args.tcp_only and args.udp_relay:
-            raise Error("Choose either --tcp-only or --udp-relay.")
-        root_install(args)
+        with admin_lock():
+            root_install(args)
         return
     if args.action == "doctor":
+        if args.resolve is not None and not args.deep:
+            doctor.error("--resolve requires --deep")
+        if args.resolve is not None and not args.resolve.strip():
+            doctor.error("--resolve requires a name")
+        if args.deep and os.geteuid() == 0:
+            raise Error("Run yapt doctor --deep as your regular user.")
         check_status()
+        if args.deep:
+            from diagnostics import deep_check
+            deep_check(session.OWNER.exists(), args.resolve)
         return
     if os.geteuid() == 0:
         raise Error("Run this command as your regular user.")

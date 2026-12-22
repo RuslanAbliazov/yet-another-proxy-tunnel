@@ -74,7 +74,7 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 - All protected programs share a single trust boundary, including localhost, processes, IPC, private `/tmp`, and `/run/user/$UID`. Only run applications you trust together. Host desktop sockets, keyrings and Windows interop are unavailable.
 - The protected `HOME` is stored persistently under the installation user's `~/.local/share/yapt/home`. Sign in again if needed. No host credentials are copied. Configuration and files survive restarts and disabling.
 - Standard trees including `/home`, `/usr`, `/opt`, `/var`, `/srv` and `/mnt` use bindfs mirrors. Ordinary edits affect the real files. The mirrors give socket paths distinct inodes. This is network isolation and **does not protect your files from the application**. FUSE can affect performance, file watchers and locking. Start from a mirrored directory. Host files in `/tmp` and custom top-level directories may be unavailable.
-- Save work before changing the proxy, disabling or updating. These operations end all shared processes. `--update` keeps the mode. Include `--shared` each time you configure a proxy. Omit it to return to per-launch isolation.
+- Changing only the proxy address keeps the shared session. Save work before disabling, updating or changing the application mode, DNS settings or UDP policy. Those operations can terminate all shared processes. Use `--per-launch` to return to per-launch isolation.
 
 ## Commands and scripts
 
@@ -102,7 +102,7 @@ The full command reference is available via `man yapt`. [Manual source](man/yapt
 
 `yapt doctor` and `./check.sh` check UDP negotiation when UDP is enabled. If they report `SOCKS5 returned UDP relay …`, the message gives the address the proxy advertised. Confirm it in your proxy settings before rerunning `./enable.sh --proxy IP:PORT --udp-relay RELAY_IP:RELAY_PORT`.
 
-Run this test with protection on and UDP enabled. To leave TCP-only mode, rerun `./enable.sh` with your proxy address and omit `--tcp-only`. The test queries Quad9 on UDP port `9953` because `yapt` redirects DNS on port `53` to DoH. A DNS reply confirms a UDP round trip to that endpoint. [Quad9 service ports](https://docs.quad9.net/services/#alternate-ports)
+Run this test with protection on and UDP enabled. To leave TCP-only mode, rerun `./enable.sh` with your proxy address and add `--udp`. The test queries Quad9 on UDP port `9953` because `yapt` redirects DNS on port `53` to DoH. A DNS reply confirms a UDP round trip to that endpoint. [Quad9 service ports](https://docs.quad9.net/services/#alternate-ports)
 
 ```bash
 sudo apt install dnsutils
@@ -137,10 +137,16 @@ The launcher keeps the application's original path. Installers can replace that 
 
 ## Change or disable the proxy
 
-All registrations and launchers stay in place when you switch proxies. New launches use the new address. The switch interrupts active connections, so restart any isolated programs you already had open.
+Use `yapt proxy status` to see the saved settings and relay state. For an active tunnel, test and change the endpoint from any directory. The test negotiates SOCKS5 and, when configured, UDP ASSOCIATE. Use `./check.sh` for an actual HTTPS request.
+
+`yapt proxy set` uses sudo. Before interrupting the active relay it checks the proxy, sing-box configuration and firewall transaction. Only the relay restarts. Applications and shared daemons survive, but existing network connections break. If activation fails after the switch starts, the relay stays stopped. Inspect `yapt proxy status` and rerun `./enable.sh --proxy IP:PORT` with the desired address.
+
+On an existing setup `./enable.sh --proxy IP:PORT` preserves the application mode, DNS settings, custom CA and UDP policy. A relay at the proxy address follows it. A distinct UDP endpoint stays pinned. Use `--udp` to return to same-address UDP, `--tcp-only` to block ordinary UDP or `--udp-relay IP:PORT` for a different relay. When changing DNS, supply the DNS address, TLS name and any custom CA together. Omitted DNS fields in that group return to their defaults. Use `--update` for software updates.
 
 ```bash
-./enable.sh --proxy 127.0.0.1:1081
+yapt proxy test 127.0.0.1:1081
+yapt proxy set 127.0.0.1:1081
+yapt proxy status
 yapt list
 ./check.sh
 ```
@@ -158,6 +164,12 @@ yapt list
 ```
 
 `--update` keeps your saved proxy, UDP and DNS settings, app registrations, autostart and installed sing-box. Running services restart. Restart any open isolated apps to reconnect. If protection was disabled, it stays disabled. Run `./check.sh` when protection is enabled.
+
+## Test an isolated launch
+
+Run `yapt doctor --deep` as your regular user from a directory where you intend to work. It checks registered launchers and starts a small test process through `yapt run`. It checks network and PID namespaces, both IP routes from child processes, the DNS stub and isolation from two temporary host UNIX sockets. In shared mode this starts the session if needed. A separate invocation must reconnect to a temporary detached server. The server exits after one reply or a short timeout.
+
+The default checks contact the configured SOCKS5 server and query local routes. To also resolve a name, use `yapt doctor --deep --resolve example.com`. A successful lookup may use a cache. Use `./check.sh` to verify a real HTTPS request and the public IPv4 address. A failed check returns a nonzero exit code.
 
 ## Limits and troubleshooting
 

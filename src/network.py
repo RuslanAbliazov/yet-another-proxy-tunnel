@@ -1,5 +1,5 @@
 """Network policy and the SOCKS5 control-plane probe."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import ipaddress
 import json
 from pathlib import Path
@@ -71,6 +71,11 @@ class Settings:
     dns_name: str = "cloudflare-dns.com"
     dns_ca: str | None = None
 
+    def with_proxy(self, proxy):
+        # A relay on the SOCKS address follows it. A distinct pinned relay
+        # must still pass the new server's UDP ASSOCIATE check.
+        return replace(self, proxy=proxy, udp=proxy if self.udp == self.proxy else self.udp)
+
     @classmethod
     def load(cls):
         data = json.loads((CONFIG / "settings.json").read_text())
@@ -116,6 +121,23 @@ def render_engine(settings):
     }
 
 
+def relay_rules(settings, uid):
+    yield f'meta skuid {uid} oifname "{LINK}" ip daddr {APP4} accept'
+    yield f'meta skuid {uid} oifname "{LINK}" ip6 daddr {APP6} accept'
+    yield f'meta skuid {uid} {settings.proxy.rule("tcp")} accept'
+    if settings.udp:
+        yield f'meta skuid {uid} {settings.udp.rule("udp")} accept'
+    yield f"meta skuid {uid} counter drop"
+
+
+def relay_transaction(settings, uid):
+    # Send the complete chain as one nft batch, including the final drop.
+    # The veth, interception, input and forwarding guards never change.
+    chain = f"inet {RULESET} relay_output"
+    return f"flush chain {chain}\n" + "".join(
+        f"add rule {chain} {rule}\n" for rule in relay_rules(settings, uid))
+
+
 def render_firewall(settings, uid):
     def intercept(family, peer, host):
         prefix = f'iifname "{LINK}" {family} saddr {peer}'
@@ -124,7 +146,7 @@ def render_firewall(settings, uid):
         selectors = ("meta l4proto { tcp, udp }",) if settings.udp else ("meta l4proto tcp", "udp dport 53")
         return "\n".join(f"        {prefix} {selector} {suffix}" for selector in selectors)
 
-    udp_rule = f"        meta skuid {uid} {settings.udp.rule('udp')} accept\n" if settings.udp else ""
+    output = "\n".join(f"        {rule}" for rule in relay_rules(settings, uid))
     return f"""table inet {RULESET} {{
     chain intercept {{
         type filter hook prerouting priority mangle; policy accept;
@@ -146,10 +168,7 @@ def render_firewall(settings, uid):
     }}
     chain relay_output {{
         type filter hook output priority -10; policy accept;
-        meta skuid {uid} oifname "{LINK}" ip daddr {APP4} accept
-        meta skuid {uid} oifname "{LINK}" ip6 daddr {APP6} accept
-        meta skuid {uid} {settings.proxy.rule("tcp")} accept
-{udp_rule}        meta skuid {uid} counter drop
+{output}
     }}
 }}
 """
