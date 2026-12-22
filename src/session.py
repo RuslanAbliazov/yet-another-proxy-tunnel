@@ -143,6 +143,10 @@ def protect_launchers(user):
             command(MOUNT, "-o", "remount,bind,ro", str(launchers))
 
 
+SYSTEM_OPTIONS = "nosuid,nodev,exec"
+WORK_OPTIONS = SYSTEM_OPTIONS + ",entry_timeout=0,attr_timeout=0,negative_timeout=0"
+
+
 def start_mirrors(user, children):
     """A bind mount would retain host socket inodes. Use distinct FUSE
     superblocks instead, with no access beyond the installation user's DAC.
@@ -161,8 +165,13 @@ def start_mirrors(user, children):
             continue
         target.mkdir(mode=0o755)
         os.chown(target, user.pw_uid, user.pw_gid)
+        options = SYSTEM_OPTIONS
+        if name in extra or name in {"home", "media", "mnt", "opt", "srv", "var", "workspace", "workspaces"}:
+            # Host editors, package managers and other sessions can replace a
+            # file immediately after a lookup through this mirror.
+            options = WORK_OPTIONS
         child = subprocess.Popen(
-            [BINDFS, "-f", "--no-allow-other", "-o", "nosuid,nodev,exec", str(source), str(target)],
+            [BINDFS, "-f", "--no-allow-other", "-o", options, str(source), str(target)],
             cwd="/", stdin=subprocess.DEVNULL, user=user.pw_uid, group=user.pw_gid,
             extra_groups=os.getgrouplist(user.pw_name, user.pw_gid),
             env={"PATH": ROOT_PATH, "LANG": "C.UTF-8", "HOME": user.pw_dir},

@@ -29,6 +29,8 @@ jobs:
           ./check.sh --host
           ./check.sh --host --shared --json
           PYTHONPATH=src /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Compare workspace mirrors on the same machine
+        run: PYTHONPATH=src /usr/bin/python3 -B tests/compare_mirrors.py
       - name: Prepare pinned CLI for the daemon test
         run: |
           uname -r

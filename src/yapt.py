@@ -369,7 +369,8 @@ def check_engine(settings, binary, certificate):
 
 def read_resources(args):
     sources, units = {}, {}
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py",
+                 "projects.py", "traffic.py", "preview.py"):
         source = Path(__file__).with_name(name).read_bytes()
         try:
             compile(source, name, "exec")
@@ -633,7 +634,65 @@ def launch(args, user, *, shared_cwd=None):
                    XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
         search = nested_path(host / ".local/bin", runtime, args[0])
         env["PATH"] = nested_path(host / session.LAUNCHERS, runtime, search, shadow_name="launchers")
-    os.execve(args[1], args[1:], env)
+    executable = program_path(Path(args[1]), Path(user.pw_dir))
+    os.execve(str(executable), [str(executable), *args[2:]], env)
+
+
+def program_path(executable, home):
+    """Undo just the registry link, after entering the view and dropping privileges."""
+    directory = home / session.LAUNCHERS
+    prefix = ".yapt-original-"
+    if executable.parent != directory or not executable.name.startswith(prefix):
+        return executable
+    name = executable.name[len(prefix):]
+    if not APP_NAME.fullmatch(name):
+        return executable
+    try:
+        target = executable.readlink()
+    except OSError as exc:
+        raise Error(f"Cannot read the executable for {name}. Check yapt list.") from exc
+    if not target.is_absolute() or target.parent == directory:
+        raise Error(f"Invalid executable link for {name}. Check yapt list.")
+    return target
+
+
+def nested_script(original):
+    # Resolve the registry pointer on each invocation. Keep user symlinks,
+    # including shims whose behavior depends on the invoked filename.
+    # A final sentinel prevents command substitution stripping newlines.
+    return ("#!/bin/sh\n"
+            f'program=$(/usr/bin/readlink -n -- {shlex.quote(str(original))} && printf .) || exit 126\n'
+            'program=${program%.}\n'
+            'case "$program" in /*) exec "$program" "$@" ;; *) exit 126 ;; esac\n').encode()
+
+
+def same_nested(item, script):
+    try:
+        if item.is_symlink() or not item.is_file():
+            return False
+        with item.open("rb") as stream:
+            return stream.read(len(script) + 1) == script
+    except FileNotFoundError:
+        return False
+
+
+def refresh_nested(shadow, directory, ready):
+    """Only maintain exact copies of our own private wrappers."""
+    for item in shadow.iterdir():
+        if item.name in ready or not APP_NAME.fullmatch(item.name):
+            continue
+        source = directory / f".yapt-original-{item.name}"
+        if same_nested(item, nested_script(source)):
+            item.unlink(missing_ok=True)
+    for name, original in ready.items():
+        item = shadow / name
+        script = nested_script(original)
+        if os.path.lexists(item):
+            if not same_nested(item, script):
+                raise Error(f"Conflicting nested command: {name}.")
+            if os.access(item, os.X_OK):
+                continue
+        atomic_write(item, script, 0o700)
 
 
 def nested_path(directory, runtime, search, *, shadow_name="bin"):
@@ -647,16 +706,22 @@ def nested_path(directory, runtime, search, *, shadow_name="bin"):
     shadow.mkdir(mode=0o700, exist_ok=True)
     if shadow.is_symlink():
         raise Error("Invalid private command directory.")
+    ready = {}
     for entry in directory.glob(".yapt-entry-*.json"):
         name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
         launcher, original, _ = registry.files(name)
         if registry.ready(launcher, original):
+            if shadow_name == "launchers":
+                ready[name] = original
+                continue
             link = shadow / name
             try:
                 link.symlink_to(original)
             except FileExistsError:
                 if not link.is_symlink() or link.readlink() != original:
                     raise Error(f"Conflicting nested command: {name}.")
+    if shadow_name == "launchers":
+        refresh_nested(shadow, directory, ready)
     paths.insert(index, str(shadow))
     return os.pathsep.join(paths)
 
@@ -849,6 +914,8 @@ def main(argv):
         prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.",
         epilog="Examples: yapt run -- COMMAND [ARGS...]  |  yapt --profile work doctor --deep")
     commands = parser.add_subparsers(dest="action", required=True)
+    import projects
+    projects.add_commands(commands)
     profiles.add_commands(commands)
     workspace = commands.add_parser("workspace", help="Manage extra shared project directories")
     operations = workspace.add_subparsers(dest="operation", required=True)
@@ -888,18 +955,25 @@ def main(argv):
                               ("migrate", "Move a legacy launcher to the dedicated directory")):
         commands.add_parser(action, help=help_text).add_argument("name")
     commands.add_parser("list", help="Check registered launchers on PATH").add_argument("--json", action="store_true")
+    stats = commands.add_parser("stats", help="Read traffic counters for the selected tunnel")
+    stats.add_argument("--json", action="store_true")
+    stats.add_argument("--seconds", type=int, default=0, help="Measure average transfer rates over 1–60 seconds")
     commands.add_parser("status", help="Show local state without contacting the proxy").add_argument(
         "--json", action="store_true")
     commands.add_parser("session", help="Terminate all programs in a shared session").add_argument(
         "operation", choices=["stop", "restart"])
+    preview = commands.add_parser("preview", help="Temporarily expose a shared development port on host loopback")
+    preview.add_argument("port", type=int, help="IPv4 loopback port in the running shared session")
+    preview.add_argument("--listen", type=int, default=0, help="Local host port (default: automatic)")
+    preview.add_argument("--seconds", type=int, default=300, help="Lifetime in seconds, up to 3600")
     doctor = commands.add_parser("doctor", help="Test services, SOCKS5 and optional isolation checks")
     doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run", help="Run a command and its children through the tunnel").add_argument(
         "command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session"}:
-        raise Error("Use --profile with run, doctor, proxy, status or session. Registrations are global.")
+    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session", "stats", "preview"}:
+        raise Error("Use --profile with run, doctor, proxy, status, stats, preview or session. Registrations are global.")
     if args.action == "profile":
         if args.operation == "list":
             for profile in profiles.configured():
@@ -943,7 +1017,10 @@ def main(argv):
         return
     if os.geteuid() == 0:
         raise Error("Run this command as your regular user.")
-    primary, legacy = registries(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if args.action == "project":
+        return projects.manage(args, home, MAIN, atomic_write)
+    primary, legacy = registries(home)
     if args.action == "run":
         arguments = args.command
         if arguments and arguments[0] == "--":
@@ -966,8 +1043,15 @@ def main(argv):
             "sudo", "-n", "--", str(ENTRY), *profiles.current.options, os.environ.get("PATH", os.defpath),
             os.path.abspath(executable), *arguments[1:],
         ])
+    if args.action == "stats":
+        from traffic import show
+        return show(args)
     if args.action == "session":
         return manage_session(args.operation)
+    if args.action == "preview":
+        import asyncio
+        from preview import serve
+        return asyncio.run(serve(args.port, args.listen, args.seconds))
     if args.action in ("status", "list"):
         rows = [] if profiles.current.name else launcher_report(primary, legacy)
         if args.action == "status":

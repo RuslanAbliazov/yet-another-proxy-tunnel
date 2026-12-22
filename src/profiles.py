@@ -91,7 +91,7 @@ def initialize(argv):
 
 
 def add_commands(commands):
-    actions = commands.add_parser("profile", help="Use --profile NAME before run, proxy, doctor, status or session").add_subparsers(
+    actions = commands.add_parser("profile", help="Use --profile NAME before run, proxy, doctor, status, stats, preview or session").add_subparsers(
         dest="operation", required=True)
     actions.add_parser("list")
     for action in ("start", "stop", "remove"):

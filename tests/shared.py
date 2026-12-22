@@ -88,7 +88,10 @@ def exercise_shared(run, enable, fixture, v4, payload):
         client.write_text("#!/usr/bin/python3\n" + Path(__file__).read_text())
         client.chmod(0o755)
         nested = work / "nested"
-        nested.write_text('#!/bin/sh\ntest "$1" = "from child" && touch child-ok\n')
+        (work / "resource").write_text("next to the program")
+        nested.write_text('#!/bin/sh\nset -eu\ntest "${0##*/}" = nested\n'
+                          'test "$(cat "$(dirname "$0")/resource")" = "next to the program"\n'
+                          'test "$1" = "from child" && touch child-ok\n')
         nested.chmod(0o755)
         names = ["yapt-session-test", "yapt-nested-test"]
         proxy = f"{fixture.server_address[0]}:{fixture.server_address[1]}"
@@ -120,12 +123,44 @@ def exercise_shared(run, enable, fixture, v4, payload):
         assert snapshot["services"]["yapt-session.service"] == "inactive"
         assert all(app["state"] == "active" for app in json.loads(
             run("yapt", "list", "--json", capture_output=True).stdout))
+        rate = json.loads(run("yapt", "stats", "--seconds", "1", "--json", capture_output=True).stdout)
+        assert rate["seconds"] >= 1 and set(rate["bytes_per_second"]) == {"sent", "received"}
+        assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode
         # A cold diagnostic starts the real session, then must remove its
         # private server without stopping other programs in the session.
         before_doh = [event for event in fixture.events if event[0] == "doh"]
         result = run("yapt", "doctor", "--deep", cwd=work, capture_output=True)
         assert "second isolated launch reached" in result.stdout
         assert [event for event in fixture.events if event[0] == "doh"] == before_doh
+        for command in ([names[1]], ["yapt", "run", "--", names[1]]):
+            run(*command, "from child", cwd=work)
+            # Deleting on the host and immediately recreating from a mirror
+            # used to fail with ENOENT on the second launch.
+            (work / "child-ok").unlink()
+        with subprocess.Popen(["yapt", "run", "--", "/usr/bin/python3", "-I", "-u", "-c",
+                               "from pathlib import Path\np = Path('resource')\n"
+                               "for line in __import__('sys').stdin:\n"
+                               " print(p.stat().st_size if p.exists() else -1)"],
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=work) as reader:
+            def observed_size():
+                reader.stdin.write("check\n")
+                reader.stdin.flush()
+                assert select.select([reader.stdout], [], [], 10)[0]
+                return int(reader.stdout.readline())
+            try:
+                assert observed_size() == (work / "resource").stat().st_size
+                (work / "edited").write_text("new")
+                (work / "edited").replace(work / "resource")
+                assert observed_size() == 3
+                (work / "resource").unlink()
+                assert observed_size() == -1
+                (work / "resource").write_text("next to the program")
+                assert observed_size() == (work / "resource").stat().st_size
+            finally:
+                reader.stdin.close()
+                reader.wait(timeout=8)
+        print("Running application observed host replacement, deletion and recreation without sleeps.")
+        print("Launcher and explicit run preserved the installed script path and resource.")
         invoke("probe", *addresses, launcher=True)
         assert (work / "child-ok").is_file()
         assert not select.select(traps, [], [], 0.1)[0], "Host socket received app traffic"
@@ -232,6 +267,9 @@ def exercise_shared(run, enable, fixture, v4, payload):
         run("yapt", "status")
         invoke("absent")
         print("Read-only status, restart, explicit stop and on-demand restart passed.")
+        from preview_check import check_preview
+        check_preview(run, work)
+        invoke("absent")
         from workspace_check import test_extra_project
         test_extra_project(run)
         from parallel_profiles import test_parallel

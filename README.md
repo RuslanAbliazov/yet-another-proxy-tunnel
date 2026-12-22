@@ -2,7 +2,7 @@
 
 > **Experimental preview.** Use a disposable machine for installation tests. A separate Git checkout still shares the system installation. Save your work first. See [profiles](docs/profiles.md) for concurrent tunnels.
 
-[![Network tests](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml/badge.svg?branch=integration%2Fnext-preview&event=push)](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml)
+[![Network tests](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml/badge.svg?branch=integration%2Fdaily-preview&event=push)](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml)
 [Русская версия](README.ru.md)
 
 Send selected Linux commands through an existing SOCKS5 proxy, even if they have no proxy settings. `yapt` starts each command and its child processes in an isolated network. Its systemd services start at boot. If the relay or SOCKS5 listener goes down, the application has no direct route to the internet.
@@ -49,14 +49,14 @@ From a checkout, run `./check.sh --host --shared` before installation. Omit `--s
 In an existing clone, check out a separate directory. This leaves the current branch and installed services alone.
 
 ```bash
-git fetch origin refs/heads/integration/next-preview
-git worktree add --detach ../yapt-preview FETCH_HEAD
-cd ../yapt-preview
+git fetch origin refs/heads/integration/daily-preview
+git worktree add --detach ../yapt-daily-preview FETCH_HEAD
+cd ../yapt-daily-preview
 ./check.sh --host --shared
 /usr/bin/python3 -I -B src/yapt.py --help
 ```
 
-Return to the original checkout and use `git worktree remove ../yapt-preview` to remove this copy. Test installation on a disposable VM. Installing from another directory on the same machine would replace the working system version.
+Return to the original checkout and use `git worktree remove ../yapt-daily-preview` to remove this copy. Test installation on a disposable VM. Installing from another directory on the same machine would replace the working system version.
 
 ## Quick start
 
@@ -65,8 +65,8 @@ Run the `.sh` scripts from the repository directory. `./enable.sh` uses `sudo` t
 Clone the repository and run the installer as your regular user. Replace the example address with your SOCKS5 endpoint.
 
 ```bash
-git clone --branch integration/next-preview --single-branch https://github.com/RuslanAbliazov/yet-another-proxy-tunnel.git yapt-preview
-cd yapt-preview
+git clone --branch integration/daily-preview --single-branch https://github.com/RuslanAbliazov/yet-another-proxy-tunnel.git yapt-daily-preview
+cd yapt-daily-preview
 ./check.sh --host
 ./enable.sh --proxy 127.0.0.1:1080
 command -v yapt
@@ -94,6 +94,8 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 - The protected `HOME` is stored persistently under the installation user's `~/.local/share/yapt/home`. Sign in again if needed. No host credentials are copied. Configuration and files survive restarts and disabling.
 - Standard trees including `/home`, `/usr`, `/opt`, `/var`, `/srv` and `/mnt` use bindfs mirrors. Ordinary edits affect the real files. The mirrors give socket paths distinct inodes. This is network isolation and **does not protect your files from the application**. FUSE can affect performance, file watchers and locking. Start from a mirrored directory. Host files in `/tmp` and custom top-level directories may be unavailable.
 - Changing only the proxy address keeps the shared session. Save work before disabling, updating or changing the application mode, DNS settings or UDP policy. Those operations can terminate all shared processes. Use `--per-launch` to return to per-launch isolation.
+
+[Preview a trusted local development server](docs/local-preview.md) in a host browser with `yapt preview PORT`. All local users can reach the temporary port.
 
 ## Sign in from a terminal
 
@@ -131,6 +133,10 @@ Use an existing top-level directory with a simple name. Symlinks, reserved paths
 | `yapt remove NAME` | Unregister one app and restore its normal launch. Other registered apps stay protected. |
 | `yapt migrate NAME` | Move a legacy registration to the separate launcher directory after checking the installed binary. |
 | `yapt repair NAME` | Restore a launcher replaced by an app update and save the replaced file alongside it. |
+| `yapt stats [--seconds 5] [--json]` | Read tunnel totals and an optional average transfer rate. |
+| `yapt project bind work` | Associate a directory and its descendants with a named profile. [Selection rules](docs/profiles.md). |
+| `yapt project run -- COMMAND` | Launch with the closest binding. Inspect the selection with `yapt project show`. |
+| `yapt preview 8000` | Give all local users temporary access to a development server in the session. [Limitations](docs/local-preview.md). |
 | `yapt status [--json]` | Inspect services, configuration and launchers locally. An idle shared session is healthy. Use `doctor` to contact the proxy. |
 | `yapt list --json` | Return name, legacy flag and status for each launcher. A nonzero exit indicates a broken registration. |
 | `yapt session stop` | Stop **all** shared apps. The next protected launch starts a fresh session. |
@@ -163,6 +169,8 @@ yapt run -- dig -r @9.9.9.9 -p 9953 example.com. A +notcp +ignore +time=5 +tries
 </details>
 
 ## Add or remove an app
+
+Dedicated launchers preserve the configured executable path, including version symlinks. A script can locate its resources relative to its own name. Migrate legacy registrations before relying on this behavior.
 
 Try a one-off download without registering a command.
 
@@ -222,7 +230,15 @@ Run `yapt doctor --deep` as your regular user from a directory where you intend 
 
 The default checks contact the configured SOCKS5 server and query local routes. To also resolve a name, use `yapt doctor --deep --resolve example.com`. A successful lookup may use a cache. Use `./check.sh` to verify a real HTTPS request and the public IPv4 address. A failed check returns a nonzero exit code.
 
+## Traffic totals
+
+Use `yapt stats` or `yapt --profile work stats --seconds 5 --json`. Counts are from the application's perspective on the virtual link. They cover all programs in the tunnel, including DNS traffic, headers and failed attempts. The counters reset when the network is recreated. They do not track proxy billing or individual applications. Reading them starts no service and records no destinations.
+
 ## Measure local overhead
+
+The `YAPT_MIRRORS` line in CI compares previous and workspace bindfs settings on the same machine using temporary data. It reports visibility immediately after a host replacement and deletion, plus median operation times for 128 files.
+
+Project and home mirrors revalidate names and attributes to handle host edits, deletions and replacements on the next lookup. Directory scans may cost more. This does not guarantee filesystem notifications or coherence for files already open.
 
 With protection running, execute `python3 tests/benchmark.py --runs 5 --files 128` as your regular user. This starts the shared session if needed. The JSON compares median milliseconds for a warm launch of `true`, creating 4 KiB files, checking their size and contents, and replacing them atomically. File timings cover the entire batch and exclude launch time. The test uses temporary data under your home directory and removes it on completion. Every isolated launch checks the configured SOCKS5 proxy. The workload itself makes no internet requests.
 

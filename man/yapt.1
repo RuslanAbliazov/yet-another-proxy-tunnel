@@ -64,6 +64,10 @@ Changing just the proxy address keeps this mode and its processes.
 Use \-\-per\-launch to return to per-launch isolation.
 .SH COMMANDS
 .TP
+.B stats [\-\-seconds N] [\-\-json]
+Show traffic on the selected virtual link from the applications' perspective.
+Use 1 to 60 seconds for average rates. Totals reset at network recreation.
+.TP
 .B workspace list
 List additional top-level directories configured for new shared sessions.
 .TP
@@ -208,6 +212,13 @@ Systemd units for the isolated network and relay.
 .TP
 .I yapt-session.service
 On-demand shared environment for the installation user.
+.SH LOCAL PREVIEW
+.B yapt preview PORT [\-\-listen HOST_PORT] [\-\-seconds N]
+temporarily connects a host IPv4 loopback port to a trusted development
+server on 127.0.0.1 inside the running shared session.
+All local users can reach this port. Use only for non-sensitive test content.
+Both ports must be above 1023. The default lifetime is 300 seconds,
+the maximum 3600. Press Ctrl+C to close it. Stop before reusing the port.
 .SH NAMED PROFILES
 With shared mode enabled, use
 .B yapt profile create NAME \-\-proxy IP:PORT
@@ -224,6 +235,14 @@ doctor, session and proxy commands. Host launchers use the default tunnel.
 Use profile list, profile stop NAME and profile remove NAME to manage
 the tunnels. Removal keeps the home and non-login relay account.
 Start profiles manually after a reboot, update or global shutdown.
+.SH PROJECT PROFILES
+Use
+.B yapt project bind NAME
+inside a project. Inspect with project show or project list.
+.B yapt project run \-\- COMMAND
+selects the closest bound directory and fails if its profile is unavailable.
+Use project unbind [DIRECTORY] to remove an exact entry.
+Ordinary run and registered launchers ignore these mappings.
 .SH EXAMPLES
 .EX
 yapt run \-\- curl \-I https://example.com/
