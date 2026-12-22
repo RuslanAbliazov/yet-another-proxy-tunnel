@@ -537,6 +537,10 @@ def launch(args, user, *, shared_cwd=None):
 
 def nested_path(directory, runtime, search, *, shadow_name="bin"):
     """Resolve registered names directly inside the already protected tree."""
+    paths = search.split(os.pathsep)
+    index = next((i for i, path in enumerate(paths) if os.path.abspath(path) == str(directory)), None)
+    if index is None:
+        return search
     registry = Registry(directory)
     shadow = runtime / shadow_name
     shadow.mkdir(mode=0o700, exist_ok=True)
@@ -552,22 +556,19 @@ def nested_path(directory, runtime, search, *, shadow_name="bin"):
             except FileExistsError:
                 if not link.is_symlink() or link.readlink() != original:
                     raise Error(f"Conflicting nested command: {name}.")
-    paths = search.split(os.pathsep)
-    for index, path in enumerate(paths):
-        if os.path.abspath(path) == str(directory):
-            paths.insert(index, str(shadow))
-            break
+    paths.insert(index, str(shadow))
     return os.pathsep.join(paths)
 
 
-def enter_session(args, user):
+def enter_session(args, user, *, running=False):
     for fd in (0, 1, 2):
         mode = os.fstat(fd).st_mode
         if stat.S_ISSOCK(mode) or stat.S_ISDIR(mode):
             raise Error("Shared mode cannot import sockets or directories as standard streams.")
     cwd = os.getcwd()
     os.initgroups(user.pw_name, user.pw_gid)
-    command(SYSTEMCTL, "start", session.UNIT)
+    if not running:
+        command(SYSTEMCTL, "start", session.UNIT)
     session.join(user)
     pid = os.fork()
     if pid:
@@ -577,21 +578,30 @@ def enter_session(args, user):
     launch(args, user, shared_cwd=cwd)
 
 
+def check_launch_units(shared):
+    """Check every required unit. is-active alone succeeds if *any* one is active."""
+    units = (NETWORK, RELAY, session.UNIT) if shared else (NETWORK, RELAY)
+    result = command(SYSTEMCTL, "is-active", *units, check=False, capture=True)
+    states = result.stdout.splitlines()
+    if result.returncode or len(states) != len(units) or states[:2] != ["active", "active"]:
+        raise Error("Isolation is down. Check the services with yapt doctor.")
+    return shared and states[2] == "active"
+
+
 def enter(args):
     require_root()
     user = invoking_user()
     if len(args) < 2 or not Path(args[1]).is_absolute():
         raise Error("Launching an app requires an absolute executable path.")
-    if not (RUNTIME / "owned").exists() or any(
-        command(SYSTEMCTL, "is-active", "--quiet", unit, check=False).returncode
-        for unit in ("yapt-network.service", "yapt-relay.service")
-    ):
+    if not (RUNTIME / "owned").exists():
         raise Error("Isolation is down. Check the services with yapt doctor.")
+    shared = session.OWNER.exists()
+    running = check_launch_units(shared)
     command("/usr/sbin/nft", "list", "table", "inet", RULESET, capture=True)
     settings = Settings.load()
     probe(settings, verify_udp=False)
-    if session.OWNER.exists():
-        enter_session(args, user)
+    if shared:
+        enter_session(args, user, running=running)
         return
     descriptor = os.open(f"/run/netns/{NS}", os.O_RDONLY | os.O_CLOEXEC)
     try:

@@ -198,6 +198,8 @@ def exercise_shared(run, enable, fixture, v4, payload):
         assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
         run(*enable, "--proxy", proxy, "--shared")
         invoke("absent")
+        from benchmark import measure
+        print("YAPT_BENCHMARK", json.dumps(measure(), sort_keys=True), flush=True)
         run(enable[0], "--update")
         assert Path("/etc/yapt/session.uid").read_text().strip() == str(os.getuid())
         invoke("absent", launcher=True)

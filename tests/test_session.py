@@ -42,6 +42,40 @@ class SessionTests(unittest.TestCase):
         inside = yapt.nested_path(self.directory, self.runtime, search)
         self.assertEqual(inside, f"/other:{self.runtime}/bin:{self.search}")
 
+    def test_unused_registry_skips_directory_access(self):
+        with patch("pathlib.Path.glob") as scan:
+            self.assertEqual(yapt.nested_path(self.directory, self.runtime, "/usr/bin"), "/usr/bin")
+            scan.assert_not_called()
+        self.assertFalse((self.runtime / "bin").exists())
+
+    def test_all_required_services_must_be_active(self):
+        for output, code in [("inactive\nactive\nactive", 0), ("active\nfailed\nactive", 0),
+                             ("active\nactive\n", 0), ("active\nactive\nactive", 1),
+                             ("active\nactive\nactive\nactive", 0)]:
+            with self.subTest(output=output), patch("yapt.command") as query:
+                query.return_value = Mock(stdout=output, returncode=code)
+                with self.assertRaisesRegex(yapt.Error, "Isolation is down"):
+                    yapt.check_launch_units(True)
+
+    def test_one_unit_query_per_launch(self):
+        for shared, state, warm in [(False, "", False), (True, "inactive", False),
+                                     (True, "activating", False), (True, "active", True)]:
+            with self.subTest(state=state), patch("yapt.command") as query:
+                query.return_value = Mock(stdout="active\nactive\n" + state, returncode=0)
+                self.assertIs(yapt.check_launch_units(shared), warm)
+                units = (session.UNIT,) if shared else ()
+                query.assert_called_once_with(yapt.SYSTEMCTL, "is-active", yapt.NETWORK, yapt.RELAY,
+                                              *units, check=False, capture=True)
+
+    def test_warm_launch_still_requires_live_manager(self):
+        with patch("yapt.command") as start, patch("yapt.os.initgroups"), patch("yapt.os.fstat") as fd, \
+                patch("session.join", side_effect=OSError("manager offline")), patch("yapt.os.fork") as fork:
+            fd.return_value.st_mode = 0o010600
+            with self.assertRaisesRegex(OSError, "manager offline"):
+                yapt.enter_session(["/bin", "/bin/true"], pwd.getpwuid(os.getuid()), running=True)
+            start.assert_not_called()
+            fork.assert_not_called()
+
     def test_manager_failure_never_uses_normal_launch(self):
         with patch("yapt.command"), patch("yapt.os.initgroups"), patch("yapt.os.fstat") as stat_fd, \
                 patch("session.join", side_effect=OSError("manager offline")), \
