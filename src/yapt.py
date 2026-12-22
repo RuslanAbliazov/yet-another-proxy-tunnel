@@ -369,7 +369,7 @@ def check_engine(settings, binary, certificate):
 
 def read_resources(args):
     sources, units = {}, {}
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py", "projects.py"):
         source = Path(__file__).with_name(name).read_bytes()
         try:
             compile(source, name, "exec")
@@ -849,6 +849,8 @@ def main(argv):
         prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.",
         epilog="Examples: yapt run -- COMMAND [ARGS...]  |  yapt --profile work doctor --deep")
     commands = parser.add_subparsers(dest="action", required=True)
+    import projects
+    projects.add_commands(commands)
     profiles.add_commands(commands)
     workspace = commands.add_parser("workspace", help="Manage extra shared project directories")
     operations = workspace.add_subparsers(dest="operation", required=True)
@@ -943,7 +945,10 @@ def main(argv):
         return
     if os.geteuid() == 0:
         raise Error("Run this command as your regular user.")
-    primary, legacy = registries(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if args.action == "project":
+        return projects.manage(args, home, MAIN, atomic_write)
+    primary, legacy = registries(home)
     if args.action == "run":
         arguments = args.command
         if arguments and arguments[0] == "--":

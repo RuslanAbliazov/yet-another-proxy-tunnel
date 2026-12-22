@@ -35,3 +35,22 @@ Use a running shared installation. Create, start and check each named tunnel as 
 A profile has its own SOCKS5 endpoint, network, loopback, processes, IPC, temporary files and persistent home. DNS and the optional CA are copied at creation. Default UDP follows the chosen endpoint. Use `--tcp-only` or `--udp-relay IP:PORT` for another UDP policy. All processes share a Linux user and can access that user's files, including other homes via absolute paths.
 
 Names start with a lowercase letter and contain up to 16 lowercase letters or digits. The name `default` is reserved. Up to 63 slots may be allocated, subject to host resources and route conflicts. Use sudo through the CLI for management. Start profiles manually after reboot, update or global shutdown. Stopping the default network also stops all profiles. Removing a stopped profile keeps its private home and dedicated non-login relay account. Recreating a name reuses that home.
+
+## Привязка профиля к проекту
+
+В каталоге проекта выполни `yapt project bind work` для уже созданного профиля. В любой вложенной папке можно выполнить следующие команды.
+
+```bash
+yapt project show
+yapt project run -- codex
+yapt project run -- git status
+yapt project list
+```
+
+Выбор действует только для `yapt project run`. Обычный `yapt run` и лаунчеры не меняются. Учитывается ближайший физический родительский каталог с привязкой, включая текущий. YAPT хранит сопоставления в `~/.local/share/yapt/projects.json` на хосте и игнорирует настройки репозитория. Профиль может быть остановлен во время привязки. Для запуска он должен работать.
+
+Если привязки нет, каталог заменён или профиль удалён либо остановлен, команда завершается с ошибкой. После переноса каталога, повторного создания профиля или изменения идентификаторов файловой системы проверь и обнови привязку. Удалить точную запись можно через `yapt project unbind /путь/к/проекту`. Без аргумента удаляется запись текущего каталога. После удаления снова действует ближайшая родительская привязка, если она есть.
+
+## Project selection
+
+Bind an existing named profile to the current directory with `yapt project bind work`. Only `yapt project run -- COMMAND` uses this mapping. Run `yapt project show` to see the closest matching physical directory, or `yapt project list` to list all entries. The host user's private mapping file is outside the checkout. A missing, replaced or inactive selection never falls back to a different tunnel. Review and rebind after moving a checkout or recreating a profile. Use `yapt project unbind [DIRECTORY]` to remove an exact mapping. A parent binding may then apply.

@@ -224,6 +224,14 @@ doctor, session and proxy commands. Host launchers use the default tunnel.
 Use profile list, profile stop NAME and profile remove NAME to manage
 the tunnels. Removal keeps the home and non-login relay account.
 Start profiles manually after a reboot, update or global shutdown.
+.SH PROJECT PROFILES
+Use
+.B yapt project bind NAME
+inside a project. Inspect with project show or project list.
+.B yapt project run \-\- COMMAND
+selects the closest bound directory and fails if its profile is unavailable.
+Use project unbind [DIRECTORY] to remove an exact entry.
+Ordinary run and registered launchers ignore these mappings.
 .SH EXAMPLES
 .EX
 yapt run \-\- curl \-I https://example.com/

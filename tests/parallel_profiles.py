@@ -104,6 +104,20 @@ def test_parallel(run, root, fixture, work, ip, payload):
             assert use("personal", "run", "--", "/bin/true", check=False).returncode
             use("team", "run", "--", "/bin/true")
             other.offline.clear()
+        parent = work / "Team checkout"
+        child = parent / "subpackage"
+        child.mkdir(parents=True)
+        def project(directory, *args, **kwargs):
+            return run("yapt", "project", *args, cwd=directory, capture_output=True, **kwargs)
+        def current_home():
+            return project(child, "run", "--", "/usr/bin/printenv", "HOME").stdout.strip()
+
+        (child / ".yapt.json").write_text('{"profile":"personal"}')
+        assert project(child, "run", "--", "/bin/true", check=False).returncode
+        project(parent, "bind", "team")
+        assert current_home() == ids["team"][0]
+        project(child, "bind", "personal")
+        assert current_home() == ids["personal"][0]
         assert "personal" in control("list", capture_output=True).stdout
         use("team", "session", "stop")
         assert status("team")["services"]["yapt-session@team.service"] == "inactive"
@@ -112,6 +126,12 @@ def test_parallel(run, root, fixture, work, ip, payload):
         assert status("team")["services"]["yapt-session@team.service"] == "active"
         print("Independent profile status, relay recovery and session control passed.")
         control("stop", "personal")
+        assert project(child, "run", "--", "/bin/true", check=False).returncode
+        project(child, "unbind")
+        assert current_home() == ids["team"][0]
+        project(parent, "unbind")
+        assert project(child, "show", check=False).returncode
+        print("Project selection passed for nested paths, host-only settings and a stopped profile.")
         assert use("personal", "run", "--", "/bin/true", check=False).returncode
         use("team", "run", "--", "/bin/true")
         control("start", "personal")
