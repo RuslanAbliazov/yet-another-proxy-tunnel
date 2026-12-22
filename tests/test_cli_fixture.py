@@ -7,6 +7,13 @@ import cli_smoke
 
 
 class ModelFixtureTests(unittest.TestCase):
+    def test_chat_stream_ends_with_done_and_contains_fresh_marker(self):
+        frames = list(cli_smoke.chat_stream("unique-marker"))
+        self.assertEqual(frames[-1], b"data: [DONE]\n\n")
+        choices = [json.loads(frame[6:])["choices"][0] for frame in frames[:-1]]
+        self.assertEqual(choices[-1]["finish_reason"], "stop")
+        self.assertEqual("".join(c["delta"].get("content", "") for c in choices), "unique-marker")
+
     def simulate(self, text):
         data = json.dumps({"stream": True, "input": [{"text": text}]}).encode()
         request = f"POST /v1/responses HTTP/1.1\r\nContent-Length: {len(data)}\r\n\r\n".encode()

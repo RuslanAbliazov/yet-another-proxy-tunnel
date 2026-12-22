@@ -7,21 +7,26 @@ import socket
 import struct
 import subprocess
 
+from profiles import current
+
 
 class Error(RuntimeError):
     pass
 
 
 ROOT_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
-NS, LINK, PEER = "yapt", "yapt-host", "yapt-app"
-MAC_HOST, MAC_PEER = "02:59:41:50:54:01", "02:59:41:50:54:02"
-HOST4, APP4 = "10.245.237.1", "10.245.237.2"
-HOST6, APP6 = "fd59:4150:5400:1::1", "fd59:4150:5400:1::2"
+SLOT = current.slot
+NS = current.namespace
+LINK, PEER = (f"yapt-h{SLOT}", f"yapt-a{SLOT}") if SLOT else ("yapt-host", "yapt-app")
+MAC_HOST, MAC_PEER = f"02:59:41:50:{84 + SLOT:02x}:01", f"02:59:41:50:{84 + SLOT:02x}:02"
+HOST4, APP4 = (f"10.245.237.{4 * SLOT + n}" for n in (1, 2))
+HOST6, APP6 = (f"fd59:4150:5400:1::{4 * SLOT + n:x}" for n in (1, 2))
 STUB = "198.18.0.53"
-TABLE, PRIORITY, MARK, PORT = "24873", "12487", "0x59415054", 41719
-RULESET = "yapt_guard"
-CONFIG = Path("/etc/yapt")
-RUNTIME = Path("/run/yapt")
+TABLE, PRIORITY = str(24873 + SLOT), str(12487 + SLOT)
+MARK, PORT = hex(0x59415054 + SLOT), 41719 + SLOT
+RULESET = f"yapt_guard_{SLOT}" if SLOT else "yapt_guard"
+CONFIG = current.config
+RUNTIME = Path("/run") / NS
 ENGINE = Path("/usr/local/lib/yapt/sing-box")
 
 
@@ -43,11 +48,15 @@ class Endpoint:
 
     @classmethod
     def parse(cls, value):
+        if not isinstance(value, str):
+            raise Error("Expected an IP address and port as text.")
         address, separator, port = value.rpartition(":")
         if address.startswith("[") and address.endswith("]"):
             address = address[1:-1]
         try:
             ip = ipaddress.ip_address(address)
+            if not port.isascii() or not port.isdecimal():
+                raise ValueError
             number = int(port)
             if not separator or not 1 <= number <= 65535 or ip.is_unspecified or ip.is_multicast or getattr(ip, "scope_id", None):
                 raise ValueError
@@ -78,12 +87,21 @@ class Settings:
 
     @classmethod
     def load(cls):
-        data = json.loads((CONFIG / "settings.json").read_text())
-        return cls(
-            Endpoint.parse(data["proxy"]),
-            Endpoint.parse(data["udp"]) if data.get("udp") else None,
-            Endpoint.parse(data["dns"]), data["dns_name"], data.get("dns_ca"),
-        )
+        path = CONFIG / "settings.json"
+        try:
+            data = json.loads(path.read_text())
+            name, ca = data["dns_name"], data.get("dns_ca")
+            if not isinstance(name, str) or not name or not name.isprintable() or any(c.isspace() for c in name):
+                raise ValueError("Invalid DNS server name")
+            if ca is not None and ca != str(CONFIG / "dns-ca.pem"):
+                raise ValueError("Invalid DNS certificate path")
+            return cls(
+                Endpoint.parse(data["proxy"]),
+                Endpoint.parse(data["udp"]) if data.get("udp") is not None else None,
+                Endpoint.parse(data["dns"]), name, ca,
+            )
+        except (ValueError, KeyError, TypeError, Error) as exc:
+            raise Error(f"Invalid proxy or DNS configuration in {path}. Check this file before continuing.") from exc
 
     def encode(self):
         return {
@@ -238,7 +256,7 @@ def configure_network(settings, uid):
         raise Error("The yapt interface or network namespace names are already in use.")
     tables = json.loads(command(nft, "-j", "list", "tables", capture=True).stdout)
     if any(entry.get("table", {}).get("name") == RULESET for entry in tables["nftables"]):
-        raise Error("The yapt_guard firewall table is already in use.")
+        raise Error(f"The {RULESET} firewall table is already in use.")
     for family, address, bits in (("-4", HOST4, 30), ("-6", HOST6, 126)):
         rules = json.loads(command(ip, family, "-j", "rule", "show", capture=True).stdout)
         if any(str(rule.get("priority")) == PRIORITY for rule in rules):

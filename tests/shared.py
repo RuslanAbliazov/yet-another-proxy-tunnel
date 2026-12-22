@@ -115,6 +115,11 @@ def exercise_shared(run, enable, fixture, v4, payload):
             result = run(*cmd, *args, cwd=work, check=check, stdout=subprocess.PIPE)
             return result.stdout.strip() if check else result.returncode
 
+        snapshot = json.loads(run("yapt", "status", "--json", capture_output=True).stdout)
+        assert snapshot["mode"] == "shared" and snapshot["local_checks_passed"]
+        assert snapshot["services"]["yapt-session.service"] == "inactive"
+        assert all(app["state"] == "active" for app in json.loads(
+            run("yapt", "list", "--json", capture_output=True).stdout))
         # A cold diagnostic starts the real session, then must remove its
         # private server without stopping other programs in the session.
         before_doh = [event for event in fixture.events if event[0] == "doh"]
@@ -148,6 +153,19 @@ def exercise_shared(run, enable, fixture, v4, payload):
 
         session_pid = service_pid("yapt-session")
         relay_pid = service_pid("yapt-relay")
+        # Invalid upgrade inputs must not take down a working session.
+        for flags in (("--sing-box", "/usr/bin/false"), ("--dns-ca", "/dev/null")):
+            result = run(enable[0], "--proxy", proxy, *flags, check=False, capture_output=True)
+            assert result.returncode != 0 and settings.read_bytes() == original
+            assert service_pid("yapt-session") == session_pid and service_pid("yapt-relay") == relay_pid
+            assert invoke("ask", "pid") == first
+        run("sudo", "-n", "systemctl", "stop", "yapt-relay")
+        assert invoke("ask", "get", check=False) != 0
+        run("yapt", "proxy", "recover", proxy)
+        assert service_pid("yapt-session") == session_pid and invoke("ask", "pid") == first
+        assert invoke("ask", "get").encode() == payload
+        relay_pid = service_pid("yapt-relay")
+        print("Preflight and recovery passed: invalid binary and CA rejected, daemon retained.")
         with type(fixture)(fixture.tls) as other:
             address = f"{other.server_address[0]}:{other.server_address[1]}"
             other.offline.set()
@@ -194,13 +212,28 @@ def exercise_shared(run, enable, fixture, v4, payload):
         if os.environ.get("YAPT_TEST_CLI"):
             from cli_smoke import check_cli
             check_cli(run, work, fixture.events, v4)
+        if os.environ.get("YAPT_TEST_OPENCODE"):
+            from cli_smoke import check_opencode
+            check_opencode(run, work, fixture.events, v4)
         run(str(Path(enable[0]).with_name("disable.sh")))
         assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
         run(*enable, "--proxy", proxy, "--shared")
         invoke("absent")
+        from benchmark import measure
+        print("YAPT_BENCHMARK", json.dumps(measure(), sort_keys=True), flush=True)
         run(enable[0], "--update")
         assert Path("/etc/yapt/session.uid").read_text().strip() == str(os.getuid())
         invoke("absent", launcher=True)
+        invoke("start", v4)
+        run("yapt", "session", "restart")
+        invoke("absent")
+        run("yapt", "session", "stop")
+        assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode != 0
+        run("yapt", "status")
+        invoke("absent")
+        print("Read-only status, restart, explicit stop and on-demand restart passed.")
+        from parallel_profiles import test_parallel
+        test_parallel(run, Path(enable[0]).parent, fixture, work, v4, payload)
         print("Shared environment passed: concurrent daemon reuse, SOCKS, DoH, fail-closed, nested command, "
               "signals, private sockets, rename, link and restart.")
 

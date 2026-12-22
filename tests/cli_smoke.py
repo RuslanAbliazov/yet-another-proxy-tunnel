@@ -35,10 +35,20 @@ def response_stream(marker):
         yield f"event: {kind}\ndata: {data}\n\n".encode()
 
 
+def chat_stream(marker):
+    for delta, finish in (({"role": "assistant", "content": ""}, None),
+                          ({"content": marker}, None), ({}, "stop")):
+        data = {"id": "chatcmpl-yapt", "model": "test", "created": 1, "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        yield f"data: {json.dumps(data)}\n\n".encode()
+    yield b"data: [DONE]\n\n"
+
+
 def serve_model(sock, events):
     with sock.makefile("rb") as stream:
         request = stream.readline(4096)
-        if not request.startswith(b"POST /v1/responses "):
+        chat = request.startswith(b"POST /v1/chat/completions ")
+        if not chat and not request.startswith(b"POST /v1/responses "):
             sock.sendall(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
             return
         headers = parse_headers(stream)
@@ -46,15 +56,38 @@ def serve_model(sock, events):
         if not 0 < size <= 4 * 1024 * 1024:
             raise ValueError("Unexpected request size")
         data = json.loads(stream.read(size))
-        if not data.get("stream") or PROMPT not in json.dumps(data.get("input")):
+        if not data.get("stream") or PROMPT not in json.dumps(data.get("messages" if chat else "input")):
             raise ValueError("Missing test prompt or streaming flag")
         # Never log the request body. Generate a fresh reply after receiving
         # the prompt so a cached answer cannot satisfy the assertion.
         marker = "yapt-response-" + secrets.token_hex(12)
-        events.append(("model-response", marker))
+        events.append(("chat-response" if chat else "model-response", marker))
         sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
-        for chunk in response_stream(marker):
+        for chunk in (chat_stream(marker) if chat else response_stream(marker)):
             sock.sendall(chunk)
+
+
+def check_opencode(run, work, events, address):
+    """Only the fixture can return the marker. Never contact an upstream API."""
+    directory = work / "offline-opencode"
+    directory.mkdir()
+    config = {"providers": {"fixture": {
+        "name": "Fixture", "env": ["YAPT_FIXTURE_KEY"],
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": f"http://{address}:{MODEL_PORT}/v1"},
+        "models": {"test": {"name": "Test"}}}}}
+    (directory / "opencode.json").write_text(json.dumps(config))
+    binary = str(Path(os.environ["YAPT_TEST_OPENCODE"]).resolve(strict=True))
+    before = len(events)
+    result = run("yapt", "run", "--", "/usr/bin/env", "YAPT_FIXTURE_KEY=local-fixture",
+                 "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
+                 binary, "run", "-m", "fixture/test", PROMPT, cwd=directory,
+                 stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    replies = [value for kind, value, *_ in events[before:] if kind == "chat-response"]
+    if result.returncode or not any(reply in result.stdout for reply in replies):
+        raise AssertionError(f"OpenCode failed (exit {result.returncode}, replies {len(replies)}): "
+                             f"{result.stderr[-1500:]} {result.stdout[-300:]}")
+    print("OpenCode received a fresh Chat Completions response through SOCKS5.")
 
 
 def check_model(run, name, work, events, address):

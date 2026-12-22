@@ -1,6 +1,8 @@
 # Yet Another Proxy Tunnel
 
-[![Network tests](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml/badge.svg?branch=main&event=push)](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml)
+> **Experimental preview.** Use a disposable machine for installation tests. A separate Git checkout still shares the system installation. Save your work first. See [profiles](docs/profiles.md) for concurrent tunnels.
+
+[![Network tests](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml/badge.svg?branch=integration%2Fnext-preview&event=push)](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/actions/workflows/test.yml)
 [Русская версия](README.ru.md)
 
 Send selected Linux commands through an existing SOCKS5 proxy, even if they have no proxy settings. `yapt` starts each command and its child processes in an isolated network. Its systemd services start at boot. If the relay or SOCKS5 listener goes down, the application has no direct route to the internet.
@@ -76,6 +78,28 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 - Standard trees including `/home`, `/usr`, `/opt`, `/var`, `/srv` and `/mnt` use bindfs mirrors. Ordinary edits affect the real files. The mirrors give socket paths distinct inodes. This is network isolation and **does not protect your files from the application**. FUSE can affect performance, file watchers and locking. Start from a mirrored directory. Host files in `/tmp` and custom top-level directories may be unavailable.
 - Changing only the proxy address keeps the shared session. Save work before disabling, updating or changing the application mode, DNS settings or UDP policy. Those operations can terminate all shared processes. Use `--per-launch` to return to per-launch isolation.
 
+## Sign in from a terminal
+
+A browser on the host and a program started with YAPT have different loopback networks. A sign-in page that redirects to `127.0.0.1` can therefore fail even when the proxy works. Prefer the application's device or manual code flow. Keep the terminal open. Enter codes only in the original tool or on the provider's own site. Never paste sign-in URLs, codes, tokens or credential files into an issue.
+
+**Codex CLI.** Enable device code sign-in in your [ChatGPT security settings](https://chatgpt.com/#settings/Security) or ask the workspace administrator if required. Run the first command, follow the link and enter the code from your terminal. Then check the session and start the application. [Codex authentication](https://developers.openai.com/codex/auth/)
+
+```bash
+yapt run -- codex login --device-auth
+yapt run -- codex login status
+yapt run -- codex
+```
+
+**Antigravity CLI.** Open the full link printed by the first command. After signing in, enter the code from the browser at the terminal prompt. If Google says `invalid_client`, first check the link and CLI version. Opening a port does not fix a rejected client ID. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference/)
+
+```bash
+yapt run -- agy login --no-browser
+yapt run -- agy login --status
+yapt run -- agy
+```
+
+In shared mode use the same environment for sign-in and subsequent runs. The host browser follows its own network settings. If credentials do not persist, check which credential store the program uses. The host desktop keyring is outside the shared environment. YAPT never adds application-specific login flags.
+
 ## Commands and scripts
 
 | `yapt` command | What it does |
@@ -84,6 +108,10 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 | `yapt remove NAME` | Unregister one app and restore its normal launch. Other registered apps stay protected. |
 | `yapt migrate NAME` | Move a legacy registration to the separate launcher directory after checking the installed binary. |
 | `yapt repair NAME` | Restore a launcher replaced by an app update and save the replaced file alongside it. |
+| `yapt status [--json]` | Inspect services, configuration and launchers locally. An idle shared session is healthy. Use `doctor` to contact the proxy. |
+| `yapt list --json` | Return name, legacy flag and status for each launcher. A nonzero exit indicates a broken registration. |
+| `yapt session stop` | Stop **all** shared apps. The next protected launch starts a fresh session. |
+| `yapt session restart` | Terminate **all** shared apps and start an empty session. Both session commands use sudo and retain saved settings. |
 | `yapt list` | List registrations and check that each command resolves to its launcher. |
 | `yapt run -- COMMAND [ARG...]` | Run a command once through the proxy without registering it. |
 | `yapt doctor` | Show the SOCKS5 address and UDP mode, then check both services and the SOCKS5 handshake. |
@@ -139,7 +167,7 @@ The launcher keeps the application's original path. Installers can replace that 
 
 Use `yapt proxy status` to see the saved settings and relay state. For an active tunnel, test and change the endpoint from any directory. The test negotiates SOCKS5 and, when configured, UDP ASSOCIATE. Use `./check.sh` for an actual HTTPS request.
 
-`yapt proxy set` uses sudo. Before interrupting the active relay it checks the proxy, sing-box configuration and firewall transaction. Only the relay restarts. Applications and shared daemons survive, but existing network connections break. If activation fails after the switch starts, the relay stays stopped. Inspect `yapt proxy status` and rerun `./enable.sh --proxy IP:PORT` with the desired address.
+`yapt proxy set` uses sudo. Before interrupting the active relay it checks the proxy, sing-box configuration and firewall transaction. Only the relay restarts. Applications and shared daemons survive, but existing network connections break. If activation fails after the switch starts, the relay stays stopped. If the network service is still active, inspect `yapt proxy status` and use `yapt proxy recover IP:PORT` with an explicitly chosen proxy. This checks the configuration, reinstalls the relay rules and starts the stopped relay without replacing the shared session. A fully disabled tunnel still requires `./enable.sh --proxy IP:PORT`.
 
 On an existing setup `./enable.sh --proxy IP:PORT` preserves the application mode, DNS settings, custom CA and UDP policy. A relay at the proxy address follows it. A distinct UDP endpoint stays pinned. Use `--udp` to return to same-address UDP, `--tcp-only` to block ordinary UDP or `--udp-relay IP:PORT` for a different relay. When changing DNS, supply the DNS address, TLS name and any custom CA together. Omitted DNS fields in that group return to their defaults. Use `--update` for software updates.
 
@@ -171,6 +199,12 @@ Run `yapt doctor --deep` as your regular user from a directory where you intend 
 
 The default checks contact the configured SOCKS5 server and query local routes. To also resolve a name, use `yapt doctor --deep --resolve example.com`. A successful lookup may use a cache. Use `./check.sh` to verify a real HTTPS request and the public IPv4 address. A failed check returns a nonzero exit code.
 
+## Measure local overhead
+
+With protection running, execute `python3 tests/benchmark.py --runs 5 --files 128` as your regular user. This starts the shared session if needed. The JSON compares median milliseconds for a warm launch of `true`, creating 4 KiB files, checking their size and contents, and replacing them atomically. File timings cover the entire batch and exclude launch time. The test uses temporary data under your home directory and removes it on completion. Every isolated launch checks the configured SOCKS5 proxy. The workload itself makes no internet requests.
+
+Compare results on the same machine. The acceptance tests print `YAPT_BENCHMARK` for information and check file contents independently of the timings.
+
 ## Limits and troubleshooting
 
 - Protection applies when you use a registered launcher or `yapt run`. An explicit path to the original binary, an already running program, and Windows applications use their own network paths.
@@ -181,3 +215,5 @@ The default checks contact the configured SOCKS5 server and query local routes. 
 The [test workflow](.github/workflows/test.yml) runs unit and Linux acceptance tests for TCP, UDP, DNS and proxy failure, plus shared daemon reuse and host socket isolation. [Report an issue](https://github.com/RuslanAbliazov/yet-another-proxy-tunnel/issues).
 
 [MIT License](LICENSE)
+
+[Concurrent profiles with separate proxies](docs/profiles.md#concurrent-profiles)

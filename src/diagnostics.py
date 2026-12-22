@@ -15,6 +15,11 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import profiles
+
+if __name__ == "__main__":
+    profiles.initialize(sys.argv)
+
 from network import APP4, APP6, NS, PEER, STUB, Error
 
 YAPT = "/usr/local/bin/yapt"
@@ -23,7 +28,7 @@ YAPT = "/usr/local/bin/yapt"
 def run_check(label, *args):
     print(f"Checking {label}...", flush=True)
     try:
-        result = subprocess.run([YAPT, *args], stdin=subprocess.DEVNULL, timeout=40)
+        result = subprocess.run([YAPT, *profiles.current.options, *args], stdin=subprocess.DEVNULL, timeout=40)
     except subprocess.TimeoutExpired as exc:
         raise Error(f"Timed out checking {label}.") from exc
     if result.returncode:
@@ -33,7 +38,7 @@ def run_check(label, *args):
 def deep_check(shared, resolve):
     run_check("registered launchers", "list")
     home = pwd.getpwuid(os.getuid()).pw_dir
-    launch = ("run", "--", "/usr/bin/python3", "-I", str(Path(__file__).resolve()))
+    launch = ("run", "--", "/usr/bin/python3", "-I", str(Path(__file__).resolve()), *profiles.current.options)
     with tempfile.TemporaryDirectory(dir=home, prefix=".yapt-check-") as directory, ExitStack() as stack:
         host = str(Path(directory) / "host.sock")
         token = "yapt-" + secrets.token_hex(12)

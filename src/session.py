@@ -16,6 +16,7 @@ import struct
 import subprocess
 import time
 
+from profiles import current
 from network import CONFIG, NS, RUNTIME, ROOT_PATH, Error, command
 
 # Linux UAPI values from linux/sched.h. Python added the wrappers and
@@ -45,7 +46,7 @@ def unshare(flags):
 VIEW = RUNTIME / "view"
 CONTROL = RUNTIME / "session.sock"
 OWNER = CONFIG / "session.uid"
-UNIT = "yapt-session.service"
+UNIT = current.unit("session")
 BINDFS = "/usr/bin/bindfs"
 LAUNCHERS = ".local/share/yapt/bin"
 MOUNT = "/usr/bin/mount"

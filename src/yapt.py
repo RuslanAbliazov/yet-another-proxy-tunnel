@@ -23,6 +23,11 @@ import time
 # Python isolated mode ignores the script directory; the installed copy is root-owned.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import profiles  # noqa: E402
+
+if __name__ == "__main__":
+    profiles.initialize(sys.argv)
+
 from network import (  # noqa: E402
     CONFIG, ENGINE, HOST4, HOST6, NS, PORT, RULESET, RUNTIME, STUB,
     Endpoint, Error, Settings, command, configure_network, delete_owned, probe, relay_transaction, render_engine,
@@ -34,9 +39,9 @@ LIB = Path("/usr/local/lib/yapt")
 MAIN = LIB / "yapt.py"
 ENTRY = Path("/usr/local/libexec/yapt-enter")
 SYSTEMCTL = "/usr/bin/systemctl"
-RELAY_USER = "yapt-relay"
-RELAY = "yapt-relay.service"
-NETWORK = "yapt-network.service"
+RELAY_USER = profiles.current.account
+RELAY = profiles.current.unit("relay")
+NETWORK = profiles.current.unit("network")
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 
 
@@ -97,6 +102,8 @@ class Registry:
         with self.locked():
             if entry.exists():
                 if self.ready(target, original):
+                    if shutil.which(name) != str(target):
+                        raise Error(f"Existing launcher is shadowed. Put {self.directory} first in PATH.")
                     return
                 raise Error(f"Launcher {target} changed. Run yapt repair {name} first.")
             if os.path.lexists(original):
@@ -181,12 +188,30 @@ class Registry:
                 print(f"The launcher will keep using {original}.")
             atomic_write(target, self.launch_script(original), 0o755)
 
-    def list(self):
+    def inspect(self):
         for entry in sorted(self.directory.glob(".yapt-entry-*.json")):
             name = entry.name.removeprefix(".yapt-entry-").removesuffix(".json")
             target, original, _ = self.files(name)
-            protected = self.ready(target, original) and shutil.which(name) == str(target)
-            yield name, protected
+            try:
+                if not target.is_file():
+                    reason = "launcher-missing"
+                elif not self.is_launcher(target, original) or not os.access(target, os.X_OK):
+                    reason = "launcher-changed"
+                elif not original.is_file():
+                    reason = "program-missing"
+                elif not os.access(original, os.X_OK):
+                    reason = "program-not-executable"
+                elif shutil.which(name) != str(target):
+                    reason = "path-shadowed"
+                else:
+                    reason = "active"
+            except OSError:
+                reason = "unreadable"
+            yield {"name": name, "legacy": not self.dedicated, "state": reason}
+
+    def list(self):
+        for row in self.inspect():
+            yield row["name"], row["state"] == "active"
 
 
 def registries(home):
@@ -238,14 +263,22 @@ def relay_active():
     return command(SYSTEMCTL, "is-active", "--quiet", RELAY, check=False).returncode == 0
 
 
-def switch_proxy(current, endpoint):
-    """Change only the upstream. Called under admin_lock with an active relay."""
-    if not (RUNTIME / "owned").is_file() or not relay_active():
+def switch_proxy(current, endpoint, *, recover=False):
+    """Change the upstream or explicitly restore a stopped relay under admin_lock."""
+    if not (RUNTIME / "owned").is_file():
+        if profiles.current.name:
+            raise Error(f"Start the profile with yapt profile start {profiles.current.name}.")
         raise Error("The tunnel is inactive. Use ./enable.sh --proxy IP:PORT to enable it.")
     command(SYSTEMCTL, "is-active", "--quiet", NETWORK)
+    cli = " ".join(["yapt", *profiles.current.options])
+    active = relay_active()
+    if recover and active:
+        raise Error(f"Relay already active. Use {cli} proxy set IP:PORT.")
+    if not recover and not active:
+        raise Error(f"Relay inactive. Use {cli} proxy recover IP:PORT after checking the endpoint.")
     candidate = current.with_proxy(endpoint)
     probe(candidate)
-    if candidate == current:
+    if candidate == current and not recover:
         print(f"SOCKS5 already configured at {endpoint}.")
         return
     engine = json.dumps(render_engine(candidate), indent=2) + "\n"
@@ -266,19 +299,19 @@ def switch_proxy(current, endpoint):
         command(SYSTEMCTL, "start", RELAY)
     except BaseException as exc:
         command(SYSTEMCTL, "stop", RELAY)
-        raise Error("Switch failed. Relay stopped. Check yapt proxy status and rerun "
-                    f"./enable.sh --proxy IP:PORT to recover. {exc}") from exc
+        raise Error("Switch failed. Relay stopped. Check the proxy status and use "
+                    f"{cli} proxy recover IP:PORT to restore it. {exc}") from exc
     print(f"SOCKS5 switched to {endpoint}. Existing network connections were interrupted.")
 
 
 def proxy_command(args):
-    if args.operation == "set":
+    if args.operation in ("set", "recover"):
         endpoint = Endpoint.parse(args.endpoint)
         if os.geteuid() != 0:
             os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN),
-                                      "proxy", "set", str(endpoint)])
+                                      *profiles.current.options, "proxy", args.operation, str(endpoint)])
         with admin_lock():
-            switch_proxy(Settings.load(), endpoint)
+            switch_proxy(Settings.load(), endpoint, recover=args.operation == "recover")
         return
     settings = Settings.load()
     if args.operation == "test":
@@ -290,6 +323,45 @@ def proxy_command(args):
         mode = "shared" if session.OWNER.exists() else "per-launch"
         print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked'} | DNS: {settings.dns}")
         print(f"Mode: {mode} | Relay: {'active' if relay_active() else 'inactive'}")
+
+
+def check_engine(settings, binary, certificate):
+    """Check the exact bytes to be installed while the old tunnel is still live."""
+    import ssl
+
+    with tempfile.TemporaryDirectory(dir=LIB, prefix=".preflight-") as directory:
+        stage = Path(directory)
+        executable = ENGINE
+        if binary is not None:
+            executable = stage / "sing-box"
+            atomic_write(executable, binary, 0o700)
+        if certificate is not None:
+            path = stage / "dns-ca.pem"
+            atomic_write(path, certificate, 0o600)
+            settings = replace(settings, dns_ca=str(path))
+        if settings.dns_ca:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=settings.dns_ca)
+        config = stage / "sing-box.json"
+        atomic_write(config, json.dumps(render_engine(settings)), 0o600)
+        command(str(executable), "check", "-c", str(config), capture=True)
+
+
+def read_resources(args):
+    sources, units = {}, {}
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py"):
+        source = Path(__file__).with_name(name).read_bytes()
+        try:
+            compile(source, name, "exec")
+        except SyntaxError as exc:
+            raise Error(f"Cannot install {name}: {exc}") from exc
+        sources[name] = source
+    for name in (NETWORK, RELAY, session.UNIT, "yapt-network@.service",
+                 "yapt-relay@.service", "yapt-session@.service"):
+        unit = (Path(args.units) / name).read_bytes()
+        if b"[Service]" not in unit or b"ExecStart=" not in unit:
+            raise Error(f"Incomplete systemd unit: {name}")
+        units[name] = unit
+    return sources, units
 
 
 def root_install(args):
@@ -304,7 +376,10 @@ def root_install(args):
     if args.update:
         if not all(path.is_file() for path in (MAIN, ENGINE, CONFIG / "settings.json")):
             raise Error("No existing installation to update. Run ./enable.sh --proxy IP:PORT first.")
-        Settings.load()
+        settings = Settings.load()
+        if session.OWNER.exists():
+            session.check_dependencies()
+        certificate = None
         restart_relay = relay_active()
     else:
         previous = Settings.load() if (CONFIG / "settings.json").is_file() else None
@@ -321,24 +396,38 @@ def root_install(args):
             probe(settings)
         certificate = Path(args.dns_ca).read_bytes() if args.dns_ca else None
         restart_relay = False
-    for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
+    for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo",
+                       "/usr/bin/flock", "/usr/bin/ss"):
         if not os.access(executable, os.X_OK):
             raise Error(f"Missing {executable}. See Requirements in the README.")
     manual = args.manual.read_bytes() if args.manual else None
+    sources, units = read_resources(args)
+    binary = None if args.update or args.engine == str(ENGINE) else Path(args.engine).read_bytes()
+    LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
+    check_engine(settings, binary, certificate)
+    rule = (
+        f'Defaults!{ENTRY} env_keep += "COLORTERM LC_*"\n'
+        f"{user.pw_name} ALL=(root) NOPASSWD: NOSETENV: {ENTRY} *\n"
+    )
+    sudoers = Path("/etc/sudoers.d/yapt")
+    with tempfile.NamedTemporaryFile(mode="w", dir=sudoers.parent, prefix=".yapt-") as candidate:
+        candidate.write(rule)
+        candidate.flush()
+        command("/usr/sbin/visudo", "-cf", candidate.name, capture=True)
     # Stop an existing instance with its own code before updating installed files.
     if MAIN.exists():
         command(SYSTEMCTL, "stop", "yapt-relay.service", "yapt-network.service")
-    LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py"):
-        atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
+    for name, source in sources.items():
+        atomic_write(LIB / name, source, 0o755 if name == "yapt.py" else 0o644)
     if not args.update:
         if shared:
             atomic_write(session.OWNER, f"{user.pw_uid}\n", 0o644)
         else:
             session.OWNER.unlink(missing_ok=True)
-        atomic_write(ENGINE, Path(args.engine).read_bytes(), 0o755)
+        if binary is not None:
+            atomic_write(ENGINE, binary, 0o755)
         if certificate is not None:
             atomic_write(CONFIG / "dns-ca.pem", certificate, 0o644)
         atomic_write(CONFIG / "settings.json", json.dumps(settings.encode(), indent=2) + "\n", 0o644)
@@ -352,20 +441,11 @@ def root_install(args):
     except KeyError:
         command("/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
                 "--shell", "/usr/sbin/nologin", RELAY_USER)
-    for unit in ("yapt-network.service", "yapt-relay.service", session.UNIT):
+    for unit, contents in units.items():
         target = Path("/etc/systemd/system") / unit
-        atomic_write(target, (Path(args.units) / unit).read_bytes(), 0o644)
+        atomic_write(target, contents, 0o644)
     atomic_write(ENTRY, f'#!/bin/sh\nexec /usr/bin/python3 -I {MAIN} _enter "$@"\n', 0o755)
-    rule = (
-        f'Defaults!{ENTRY} env_keep += "COLORTERM LC_*"\n'
-        f"{user.pw_name} ALL=(root) NOPASSWD: NOSETENV: {ENTRY} *\n"
-    )
-    sudoers = Path("/etc/sudoers.d/yapt")
-    with tempfile.NamedTemporaryFile(mode="w", dir="/etc/sudoers.d", prefix=".yapt-") as candidate:
-        candidate.write(rule)
-        candidate.flush()
-        command("/usr/sbin/visudo", "-cf", candidate.name, capture=True)
-        atomic_write(sudoers, rule, 0o440)
+    atomic_write(sudoers, rule, 0o440)
     if manual is not None:
         man_page = Path("/usr/local/share/man/man1/yapt.1")
         man_page.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -523,7 +603,7 @@ def launch(args, user, *, shared_cwd=None):
         host = Path(user.pw_dir)
         # Keep configuration, PID files and locks separate from host services.
         # This is a persistent settings directory, not a private file vault.
-        home = host / ".local/share/yapt/home"
+        home = profiles.current.home(host)
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         if home.is_symlink() or home.stat().st_uid != user.pw_uid or home.stat().st_mode & 0o077:
             raise Error(f"Expected a private, user-owned directory at {home}.")
@@ -537,6 +617,10 @@ def launch(args, user, *, shared_cwd=None):
 
 def nested_path(directory, runtime, search, *, shadow_name="bin"):
     """Resolve registered names directly inside the already protected tree."""
+    paths = search.split(os.pathsep)
+    index = next((i for i, path in enumerate(paths) if os.path.abspath(path) == str(directory)), None)
+    if index is None:
+        return search
     registry = Registry(directory)
     shadow = runtime / shadow_name
     shadow.mkdir(mode=0o700, exist_ok=True)
@@ -552,22 +636,19 @@ def nested_path(directory, runtime, search, *, shadow_name="bin"):
             except FileExistsError:
                 if not link.is_symlink() or link.readlink() != original:
                     raise Error(f"Conflicting nested command: {name}.")
-    paths = search.split(os.pathsep)
-    for index, path in enumerate(paths):
-        if os.path.abspath(path) == str(directory):
-            paths.insert(index, str(shadow))
-            break
+    paths.insert(index, str(shadow))
     return os.pathsep.join(paths)
 
 
-def enter_session(args, user):
+def enter_session(args, user, *, running=False):
     for fd in (0, 1, 2):
         mode = os.fstat(fd).st_mode
         if stat.S_ISSOCK(mode) or stat.S_ISDIR(mode):
             raise Error("Shared mode cannot import sockets or directories as standard streams.")
     cwd = os.getcwd()
     os.initgroups(user.pw_name, user.pw_gid)
-    command(SYSTEMCTL, "start", session.UNIT)
+    if not running:
+        command(SYSTEMCTL, "start", session.UNIT)
     session.join(user)
     pid = os.fork()
     if pid:
@@ -577,21 +658,32 @@ def enter_session(args, user):
     launch(args, user, shared_cwd=cwd)
 
 
+def check_launch_units(shared):
+    """Check every required unit. is-active alone succeeds if *any* one is active."""
+    units = (NETWORK, RELAY, session.UNIT) if shared else (NETWORK, RELAY)
+    result = command(SYSTEMCTL, "is-active", *units, check=False, capture=True)
+    states = result.stdout.splitlines()
+    if result.returncode or len(states) != len(units) or states[:2] != ["active", "active"]:
+        raise Error("Isolation is down. Check the services with yapt doctor.")
+    return shared and states[2] == "active"
+
+
 def enter(args):
     require_root()
     user = invoking_user()
     if len(args) < 2 or not Path(args[1]).is_absolute():
         raise Error("Launching an app requires an absolute executable path.")
-    if not (RUNTIME / "owned").exists() or any(
-        command(SYSTEMCTL, "is-active", "--quiet", unit, check=False).returncode
-        for unit in ("yapt-network.service", "yapt-relay.service")
-    ):
+    if not (RUNTIME / "owned").exists():
         raise Error("Isolation is down. Check the services with yapt doctor.")
+    shared = session.OWNER.exists()
+    if profiles.current.name and (not shared or int(session.OWNER.read_text()) != user.pw_uid):
+        raise Error("This profile is not available to the invoking user.")
+    running = check_launch_units(shared)
     command("/usr/sbin/nft", "list", "table", "inet", RULESET, capture=True)
     settings = Settings.load()
     probe(settings, verify_udp=False)
-    if session.OWNER.exists():
-        enter_session(args, user)
+    if shared:
+        enter_session(args, user, running=running)
         return
     descriptor = os.open(f"/run/netns/{NS}", os.O_RDONLY | os.O_CLOEXEC)
     try:
@@ -616,10 +708,78 @@ def relay_ready():
     raise Error("sing-box did not open the expected IPv4 and IPv6 TCP and UDP sockets.")
 
 
+def launcher_report(primary, legacy):
+    return sorted([*primary.inspect(), *legacy.inspect()], key=lambda row: row["name"])
+
+
+def print_launchers(rows):
+    advice = {
+        "active": "launcher active",
+        "launcher-missing": "launcher missing, run yapt repair",
+        "launcher-changed": "launcher changed, inspect the replacement before repair",
+        "program-missing": "program missing, check the installation",
+        "program-not-executable": "program is not executable",
+        "path-shadowed": "put the launcher directory first in PATH and clear the shell cache",
+        "unreadable": "check file permissions",
+    }
+    for row in rows:
+        message = advice[row["state"]]
+        if row["legacy"] and row["state"] == "launcher-changed":
+            message = "inspect the replacement before running yapt migrate"
+        print(f"{row['name']}\t{message}")
+
+
+def local_status(rows, as_json):
+    """Read-only snapshot. Never start a daemon or contact an external service."""
+    settings = Settings.load()
+    shared = session.OWNER.exists()
+    services = {}
+    for unit in (NETWORK, RELAY, session.UNIT):
+        output = command(SYSTEMCTL, "is-active", unit, check=False, capture=True)
+        services[unit] = output.stdout.strip() or "unknown"
+    owned = (RUNTIME / "owned").is_file()
+    owner_ok = not shared or session.OWNER.read_text().strip() == str(os.getuid())
+    ok = (owned and owner_ok and services[NETWORK] == services[RELAY] == "active"
+          and (not shared or services[session.UNIT] in ("active", "inactive"))
+          and all(row["state"] == "active" for row in rows))
+    summary = {"profile": profiles.current.name or "default",
+               "mode": "shared" if shared else "per-launch", "services": services,
+               "proxy": str(settings.proxy), "udp": str(settings.udp) if settings.udp else None,
+               "dns": str(settings.dns), "owned": owned, "owner_ok": owner_ok,
+               "local_checks_passed": ok, "launchers": rows}
+    if as_json:
+        print(json.dumps(summary, sort_keys=True))
+    else:
+        print(f"Profile: {summary['profile']}")
+        print(f"Mode: {summary['mode']} | SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked'}")
+        for unit, state in services.items():
+            print(f"{unit}\t{state}")
+        if not owned:
+            print("Network ownership marker missing.")
+        if not owner_ok:
+            print("The shared session belongs to a different user.")
+        print_launchers(rows)
+        print("Local checks only. Use yapt doctor --deep to test an isolated launch.")
+    return int(not ok)
+
+
+def manage_session(operation):
+    if not session.OWNER.is_file() or session.OWNER.read_text().strip() != str(os.getuid()):
+        raise Error("Run this as the installation user in shared mode.")
+    if operation == "restart":
+        if not relay_active():
+            raise Error("Relay inactive. Enable the tunnel before restarting the session.")
+        session.check_dependencies()
+    print("Terminating all processes in the shared session.", flush=True)
+    # Use normal administrator authorization. No change to launcher sudoers.
+    os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/flock", "/run/yapt-admin.lock",
+                              SYSTEMCTL, operation, session.UNIT])
+
+
 def check_status():
     settings = Settings.load()
     print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked, DNS uses DoH'}")
-    for unit in ("yapt-network.service", "yapt-relay.service"):
+    for unit in (NETWORK, RELAY):
         command(SYSTEMCTL, "is-active", "--quiet", unit)
     probe(settings)
     print("Services are running and SOCKS5 responded.")
@@ -666,6 +826,7 @@ def main(argv):
         return
     parser = argparse.ArgumentParser(prog="yapt", description="Run Linux applications in an isolated network through SOCKS5.")
     commands = parser.add_subparsers(dest="action", required=True)
+    profiles.add_commands(commands)
     install = commands.add_parser("install")
     install_mode = install.add_mutually_exclusive_group(required=True)
     install_mode.add_argument("--proxy")
@@ -687,17 +848,38 @@ def main(argv):
     proxy.add_parser("status")
     proxy.add_parser("test").add_argument("endpoint", nargs="?")
     proxy.add_parser("set").add_argument("endpoint")
+    proxy.add_parser("recover").add_argument("endpoint")
     add = commands.add_parser("add")
     add.add_argument("name")
     add.add_argument("executable", nargs="?")
     for action in ("remove", "repair", "migrate"):
         commands.add_parser(action).add_argument("name")
-    commands.add_parser("list")
+    commands.add_parser("list").add_argument("--json", action="store_true")
+    commands.add_parser("status").add_argument("--json", action="store_true")
+    commands.add_parser("session").add_argument("operation", choices=["stop", "restart"])
     doctor = commands.add_parser("doctor")
     doctor.add_argument("--deep", action="store_true", help="Test a real isolated launch and local socket policy")
     doctor.add_argument("--resolve", metavar="NAME", help="Also resolve NAME in the isolated environment")
     commands.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session"}:
+        raise Error("Use --profile with run, doctor, proxy, status or session. Registrations are global.")
+    if args.action == "profile":
+        if args.operation == "list":
+            for profile in profiles.configured():
+                state = command(SYSTEMCTL, "is-active", profile.unit("relay"), check=False,
+                                capture=True).stdout.strip()
+                print(f"{profile.name}\t{state or 'unknown'}")
+            return
+        profiles.validate(args.name)
+        if os.geteuid() != 0:
+            os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN), *argv])
+        with admin_lock():
+            user = invoking_user()
+            if not session.OWNER.exists() or user.pw_uid != int(session.OWNER.read_text()):
+                raise Error("Enable --shared as the installation user before managing profiles.")
+            profiles.manage(args, user.pw_uid)
+        return
     if args.action == "proxy":
         return proxy_command(args)
     if args.action == "install":
@@ -743,20 +925,20 @@ def main(argv):
                     executable = str(original)
                     break
         os.execv("/usr/bin/sudo", [
-            "sudo", "-n", "--", str(ENTRY), os.environ.get("PATH", os.defpath),
+            "sudo", "-n", "--", str(ENTRY), *profiles.current.options, os.environ.get("PATH", os.defpath),
             os.path.abspath(executable), *arguments[1:],
         ])
-    if args.action == "list":
-        results = sorted([*primary.list(), *legacy.list()])
-        for name, protected in results:
-            if protected:
-                status = "launcher active"
-            elif legacy.files(name)[2].exists():
-                status = "check PATH and the legacy executable before running yapt migrate"
-            else:
-                status = "check PATH and executable permissions or run yapt repair"
-            print(f"{name}\t{status}")
-        return int(any(not protected for _, protected in results))
+    if args.action == "session":
+        return manage_session(args.operation)
+    if args.action in ("status", "list"):
+        rows = [] if profiles.current.name else launcher_report(primary, legacy)
+        if args.action == "status":
+            return local_status(rows, args.json)
+        if args.json:
+            print(json.dumps(rows, sort_keys=True))
+        else:
+            print_launchers(rows)
+        return int(any(row["state"] != "active" for row in rows))
     if args.action == "migrate":
         legacy.remove(args.name, migrate_to=primary)
         print(f"Migrated {args.name}. Run hash -r or open a new terminal, then check yapt list.")

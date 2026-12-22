@@ -38,6 +38,14 @@ jobs:
           binary=$(find "$HOME/cli-test" -type f -path '*/bin/codex' -print -quit)
           test -x "$binary"
           echo "YAPT_TEST_CLI=$binary" >> "$GITHUB_ENV"
+      - name: Prepare pinned OpenCode for the offline streaming test
+        run: |
+          curl -fsSL --retry 3 --max-time 90 -o "$RUNNER_TEMP/opencode.tar.gz" \
+            https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64.tar.gz
+          echo "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217  $RUNNER_TEMP/opencode.tar.gz" | sha256sum -c -
+          tar xzOf "$RUNNER_TEMP/opencode.tar.gz" opencode > "$HOME/cli-test/opencode"
+          chmod 755 "$HOME/cli-test/opencode"
+          echo "YAPT_TEST_OPENCODE=$HOME/cli-test/opencode" >> "$GITHUB_ENV"
       - name: Network acceptance tests
         run: /usr/bin/python3 -B tests/acceptance.py --disposable-host
       - name: Network logs on failure

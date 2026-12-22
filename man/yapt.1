@@ -76,8 +76,9 @@ Change the upstream of an active tunnel using sudo. The program checks the
 candidate and configuration before stopping the relay. Applications survive
 the switch but network connections are interrupted.
 If activation fails, inspect proxy status and run
-.B ./enable.sh \-\-proxy IP:PORT
-with the intended address to restore service.
+.B yapt proxy recover IP:PORT
+with the intended address to restore a stopped relay on an active network.
+A fully disabled network still requires enable.sh.
 .TP
 .BI "add " name " [" executable ]
 Register a launcher in
@@ -112,7 +113,17 @@ Clear the shell command cache after migration.
 Restore a registered launcher after an external update replaces it.
 The replaced file is saved beside the launcher. The old target stays registered.
 .TP
-.B list
+.B status [\-\-json]
+Report local service state, configuration and launcher health without
+contacting the proxy. An inactive on-demand session is normal.
+Returns nonzero if local checks fail.
+.TP
+.B session stop | restart
+Stop all programs in the shared session with sudo. Restart creates a fresh
+session immediately. Stop leaves it inactive until the next launch.
+Saved settings and files survive both operations.
+.TP
+.B list [\-\-json]
 List registered commands and check that each launcher is active in
 .BR PATH .
 Use
@@ -189,6 +200,22 @@ Systemd units for the isolated network and relay.
 .TP
 .I yapt-session.service
 On-demand shared environment for the installation user.
+.SH NAMED PROFILES
+With shared mode enabled, use
+.B yapt profile create NAME \-\-proxy IP:PORT
+then
+.B yapt profile start NAME
+and
+.B yapt \-\-profile NAME run \-\- COMMAND
+for a separate network, loopback, session, and persistent home.
+The user still has access to ordinary host files.
+Use
+.B yapt \-\-profile NAME status \-\-json
+to check the selected services. The same profile option applies to
+doctor, session and proxy commands. Host launchers use the default tunnel.
+Use profile list, profile stop NAME and profile remove NAME to manage
+the tunnels. Removal keeps the home and non-login relay account.
+Start profiles manually after a reboot, update or global shutdown.
 .SH EXAMPLES
 .EX
 yapt run \-\- curl \-I https://example.com/
