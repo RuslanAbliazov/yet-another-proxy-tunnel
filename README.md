@@ -76,6 +76,28 @@ Registered commands and `yapt run` then use the same environment. Arguments are 
 - Standard trees including `/home`, `/usr`, `/opt`, `/var`, `/srv` and `/mnt` use bindfs mirrors. Ordinary edits affect the real files. The mirrors give socket paths distinct inodes. This is network isolation and **does not protect your files from the application**. FUSE can affect performance, file watchers and locking. Start from a mirrored directory. Host files in `/tmp` and custom top-level directories may be unavailable.
 - Changing only the proxy address keeps the shared session. Save work before disabling, updating or changing the application mode, DNS settings or UDP policy. Those operations can terminate all shared processes. Use `--per-launch` to return to per-launch isolation.
 
+## Sign in from a terminal
+
+A browser on the host and a program started with YAPT have different loopback networks. A sign-in page that redirects to `127.0.0.1` can therefore fail even when the proxy works. Prefer the application's device or manual code flow. Keep the terminal open. Enter codes only in the original tool or on the provider's own site. Never paste sign-in URLs, codes, tokens or credential files into an issue.
+
+**Codex CLI.** Enable device code sign-in in your [ChatGPT security settings](https://chatgpt.com/#settings/Security) or ask the workspace administrator if required. Run the first command, follow the link and enter the code from your terminal. Then check the session and start the application. [Codex authentication](https://developers.openai.com/codex/auth/)
+
+```bash
+yapt run -- codex login --device-auth
+yapt run -- codex login status
+yapt run -- codex
+```
+
+**Antigravity CLI.** Open the full link printed by the first command. After signing in, enter the code from the browser at the terminal prompt. If Google says `invalid_client`, first check the link and CLI version. Opening a port does not fix a rejected client ID. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference/)
+
+```bash
+yapt run -- agy login --no-browser
+yapt run -- agy login --status
+yapt run -- agy
+```
+
+In shared mode use the same environment for sign-in and subsequent runs. The host browser follows its own network settings. If credentials do not persist, check which credential store the program uses. The host desktop keyring is outside the shared environment. YAPT never adds application-specific login flags.
+
 ## Commands and scripts
 
 | `yapt` command | What it does |
