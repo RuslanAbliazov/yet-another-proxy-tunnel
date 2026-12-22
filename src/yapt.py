@@ -369,7 +369,7 @@ def check_engine(settings, binary, certificate):
 
 def read_resources(args):
     sources, units = {}, {}
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py"):
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py", "profiles.py", "traffic.py"):
         source = Path(__file__).with_name(name).read_bytes()
         try:
             compile(source, name, "exec")
@@ -888,6 +888,9 @@ def main(argv):
                               ("migrate", "Move a legacy launcher to the dedicated directory")):
         commands.add_parser(action, help=help_text).add_argument("name")
     commands.add_parser("list", help="Check registered launchers on PATH").add_argument("--json", action="store_true")
+    stats = commands.add_parser("stats", help="Read traffic counters for the selected tunnel")
+    stats.add_argument("--json", action="store_true")
+    stats.add_argument("--seconds", type=int, default=0, help="Measure average transfer rates over 1–60 seconds")
     commands.add_parser("status", help="Show local state without contacting the proxy").add_argument(
         "--json", action="store_true")
     commands.add_parser("session", help="Terminate all programs in a shared session").add_argument(
@@ -898,8 +901,8 @@ def main(argv):
     commands.add_parser("run", help="Run a command and its children through the tunnel").add_argument(
         "command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session"}:
-        raise Error("Use --profile with run, doctor, proxy, status or session. Registrations are global.")
+    if profiles.current.name and args.action not in {"run", "proxy", "doctor", "status", "session", "stats"}:
+        raise Error("Use --profile with run, doctor, proxy, status, stats or session. Registrations are global.")
     if args.action == "profile":
         if args.operation == "list":
             for profile in profiles.configured():
@@ -966,6 +969,9 @@ def main(argv):
             "sudo", "-n", "--", str(ENTRY), *profiles.current.options, os.environ.get("PATH", os.defpath),
             os.path.abspath(executable), *arguments[1:],
         ])
+    if args.action == "stats":
+        from traffic import show
+        return show(args)
     if args.action == "session":
         return manage_session(args.operation)
     if args.action in ("status", "list"):

@@ -222,6 +222,10 @@ Run `yapt doctor --deep` as your regular user from a directory where you intend 
 
 The default checks contact the configured SOCKS5 server and query local routes. To also resolve a name, use `yapt doctor --deep --resolve example.com`. A successful lookup may use a cache. Use `./check.sh` to verify a real HTTPS request and the public IPv4 address. A failed check returns a nonzero exit code.
 
+## Traffic totals
+
+Use `yapt stats` or `yapt --profile work stats --seconds 5 --json`. Counts are from the application's perspective on the virtual link. They cover all programs in the tunnel, including DNS traffic, headers and failed attempts. The counters reset when the network is recreated. They do not track proxy billing or individual applications. Reading them starts no service and records no destinations.
+
 ## Measure local overhead
 
 With protection running, execute `python3 tests/benchmark.py --runs 5 --files 128` as your regular user. This starts the shared session if needed. The JSON compares median milliseconds for a warm launch of `true`, creating 4 KiB files, checking their size and contents, and replacing them atomically. File timings cover the entire batch and exclude launch time. The test uses temporary data under your home directory and removes it on completion. Every isolated launch checks the configured SOCKS5 proxy. The workload itself makes no internet requests.

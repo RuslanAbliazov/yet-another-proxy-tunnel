@@ -64,6 +64,10 @@ Changing just the proxy address keeps this mode and its processes.
 Use \-\-per\-launch to return to per-launch isolation.
 .SH COMMANDS
 .TP
+.B stats [\-\-seconds N] [\-\-json]
+Show traffic on the selected virtual link from the applications' perspective.
+Use 1 to 60 seconds for average rates. Totals reset at network recreation.
+.TP
 .B workspace list
 List additional top-level directories configured for new shared sessions.
 .TP

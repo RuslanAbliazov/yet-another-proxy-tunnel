@@ -120,6 +120,9 @@ def exercise_shared(run, enable, fixture, v4, payload):
         assert snapshot["services"]["yapt-session.service"] == "inactive"
         assert all(app["state"] == "active" for app in json.loads(
             run("yapt", "list", "--json", capture_output=True).stdout))
+        rate = json.loads(run("yapt", "stats", "--seconds", "1", "--json", capture_output=True).stdout)
+        assert rate["seconds"] >= 1 and set(rate["bytes_per_second"]) == {"sent", "received"}
+        assert run("systemctl", "is-active", "--quiet", "yapt-session", check=False).returncode
         # A cold diagnostic starts the real session, then must remove its
         # private server without stopping other programs in the session.
         before_doh = [event for event in fixture.events if event[0] == "doh"]

@@ -44,6 +44,11 @@ def test_parallel(run, root, fixture, work, ip, payload):
                                              for kind in ("network", "relay", "session")}
         return snapshot
 
+    def counters(name):
+        result = json.loads(use(name, "stats", "--json", capture_output=True).stdout)
+        assert result["profile"] == name
+        return result["total"]
+
     def read(proc):
         assert select.select([proc.stdout], [], [], 15)[0], "profile server timed out"
         return proc.stdout.readline().strip()
@@ -95,9 +100,12 @@ def test_parallel(run, root, fixture, work, ip, payload):
                            capture_output=True).stdout.strip() == name
                 assert read(proc) == "done"
                 old = {n: f.events.count(("tcp", ip)) for n, f in owners.items()}
+                previous = counters(name)
                 actual = use(name, "run", "--", "/usr/bin/curl", "-q", "--proxy", "", "--max-time", "5",
                              "-fsS", f"http://{ip}:43910", capture_output=True)
                 assert actual.stdout.encode() == payload
+                latest = counters(name)
+                assert all(latest[key] > value for key, value in previous.items()), (previous, latest)
                 for key, server in owners.items():
                     assert server.events.count(("tcp", ip)) == old[key] + (key == name)
             other.offline.set()
@@ -112,6 +120,9 @@ def test_parallel(run, root, fixture, work, ip, payload):
         assert status("team")["services"]["yapt-session@team.service"] == "active"
         print("Independent profile status, relay recovery and session control passed.")
         control("stop", "personal")
+        assert use("personal", "stats", check=False).returncode
+        assert counters("team")["sent_packets"] > 0
+        print("Traffic totals increased in both directions and stopped profiles refused stale counters.")
         assert use("personal", "run", "--", "/bin/true", check=False).returncode
         use("team", "run", "--", "/bin/true")
         control("start", "personal")
