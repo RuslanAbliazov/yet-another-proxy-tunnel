@@ -238,14 +238,19 @@ def relay_active():
     return command(SYSTEMCTL, "is-active", "--quiet", RELAY, check=False).returncode == 0
 
 
-def switch_proxy(current, endpoint):
-    """Change only the upstream. Called under admin_lock with an active relay."""
-    if not (RUNTIME / "owned").is_file() or not relay_active():
+def switch_proxy(current, endpoint, *, recover=False):
+    """Change the upstream or explicitly restore a stopped relay under admin_lock."""
+    if not (RUNTIME / "owned").is_file():
         raise Error("The tunnel is inactive. Use ./enable.sh --proxy IP:PORT to enable it.")
     command(SYSTEMCTL, "is-active", "--quiet", NETWORK)
+    active = relay_active()
+    if recover and active:
+        raise Error("Relay already active. Use yapt proxy set IP:PORT.")
+    if not recover and not active:
+        raise Error("Relay inactive. Use yapt proxy recover IP:PORT after checking the endpoint.")
     candidate = current.with_proxy(endpoint)
     probe(candidate)
-    if candidate == current:
+    if candidate == current and not recover:
         print(f"SOCKS5 already configured at {endpoint}.")
         return
     engine = json.dumps(render_engine(candidate), indent=2) + "\n"
@@ -266,19 +271,19 @@ def switch_proxy(current, endpoint):
         command(SYSTEMCTL, "start", RELAY)
     except BaseException as exc:
         command(SYSTEMCTL, "stop", RELAY)
-        raise Error("Switch failed. Relay stopped. Check yapt proxy status and rerun "
-                    f"./enable.sh --proxy IP:PORT to recover. {exc}") from exc
+        raise Error("Switch failed. Relay stopped. Check yapt proxy status and use "
+                    f"yapt proxy recover IP:PORT to restore it. {exc}") from exc
     print(f"SOCKS5 switched to {endpoint}. Existing network connections were interrupted.")
 
 
 def proxy_command(args):
-    if args.operation == "set":
+    if args.operation in ("set", "recover"):
         endpoint = Endpoint.parse(args.endpoint)
         if os.geteuid() != 0:
             os.execv("/usr/bin/sudo", ["sudo", "--", "/usr/bin/python3", "-I", str(MAIN),
-                                      "proxy", "set", str(endpoint)])
+                                      "proxy", args.operation, str(endpoint)])
         with admin_lock():
-            switch_proxy(Settings.load(), endpoint)
+            switch_proxy(Settings.load(), endpoint, recover=args.operation == "recover")
         return
     settings = Settings.load()
     if args.operation == "test":
@@ -290,6 +295,44 @@ def proxy_command(args):
         mode = "shared" if session.OWNER.exists() else "per-launch"
         print(f"SOCKS5: {settings.proxy} | UDP: {settings.udp or 'blocked'} | DNS: {settings.dns}")
         print(f"Mode: {mode} | Relay: {'active' if relay_active() else 'inactive'}")
+
+
+def check_engine(settings, binary, certificate):
+    """Check the exact bytes to be installed while the old tunnel is still live."""
+    import ssl
+
+    with tempfile.TemporaryDirectory(dir=LIB, prefix=".preflight-") as directory:
+        stage = Path(directory)
+        executable = ENGINE
+        if binary is not None:
+            executable = stage / "sing-box"
+            atomic_write(executable, binary, 0o700)
+        if certificate is not None:
+            path = stage / "dns-ca.pem"
+            atomic_write(path, certificate, 0o600)
+            settings = replace(settings, dns_ca=str(path))
+        if settings.dns_ca:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=settings.dns_ca)
+        config = stage / "sing-box.json"
+        atomic_write(config, json.dumps(render_engine(settings)), 0o600)
+        command(str(executable), "check", "-c", str(config), capture=True)
+
+
+def read_resources(args):
+    sources, units = {}, {}
+    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py"):
+        source = Path(__file__).with_name(name).read_bytes()
+        try:
+            compile(source, name, "exec")
+        except SyntaxError as exc:
+            raise Error(f"Cannot install {name}: {exc}") from exc
+        sources[name] = source
+    for name in (NETWORK, RELAY, session.UNIT):
+        unit = (Path(args.units) / name).read_bytes()
+        if b"[Service]" not in unit or b"ExecStart=" not in unit:
+            raise Error(f"Incomplete systemd unit: {name}")
+        units[name] = unit
+    return sources, units
 
 
 def root_install(args):
@@ -304,7 +347,10 @@ def root_install(args):
     if args.update:
         if not all(path.is_file() for path in (MAIN, ENGINE, CONFIG / "settings.json")):
             raise Error("No existing installation to update. Run ./enable.sh --proxy IP:PORT first.")
-        Settings.load()
+        settings = Settings.load()
+        if session.OWNER.exists():
+            session.check_dependencies()
+        certificate = None
         restart_relay = relay_active()
     else:
         previous = Settings.load() if (CONFIG / "settings.json").is_file() else None
@@ -321,24 +367,38 @@ def root_install(args):
             probe(settings)
         certificate = Path(args.dns_ca).read_bytes() if args.dns_ca else None
         restart_relay = False
-    for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo"):
+    for executable in ("/usr/sbin/ip", "/usr/sbin/nft", SYSTEMCTL, "/usr/bin/unshare", "/usr/sbin/visudo",
+                       "/usr/bin/flock", "/usr/bin/ss"):
         if not os.access(executable, os.X_OK):
             raise Error(f"Missing {executable}. See Requirements in the README.")
     manual = args.manual.read_bytes() if args.manual else None
+    sources, units = read_resources(args)
+    binary = None if args.update or args.engine == str(ENGINE) else Path(args.engine).read_bytes()
+    LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
+    check_engine(settings, binary, certificate)
+    rule = (
+        f'Defaults!{ENTRY} env_keep += "COLORTERM LC_*"\n'
+        f"{user.pw_name} ALL=(root) NOPASSWD: NOSETENV: {ENTRY} *\n"
+    )
+    sudoers = Path("/etc/sudoers.d/yapt")
+    with tempfile.NamedTemporaryFile(mode="w", dir=sudoers.parent, prefix=".yapt-") as candidate:
+        candidate.write(rule)
+        candidate.flush()
+        command("/usr/sbin/visudo", "-cf", candidate.name, capture=True)
     # Stop an existing instance with its own code before updating installed files.
     if MAIN.exists():
         command(SYSTEMCTL, "stop", "yapt-relay.service", "yapt-network.service")
-    LIB.mkdir(mode=0o755, parents=True, exist_ok=True)
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
     ENTRY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in ("yapt.py", "network.py", "session.py", "diagnostics.py"):
-        atomic_write(LIB / name, Path(__file__).with_name(name).read_bytes(), 0o755 if name == "yapt.py" else 0o644)
+    for name, source in sources.items():
+        atomic_write(LIB / name, source, 0o755 if name == "yapt.py" else 0o644)
     if not args.update:
         if shared:
             atomic_write(session.OWNER, f"{user.pw_uid}\n", 0o644)
         else:
             session.OWNER.unlink(missing_ok=True)
-        atomic_write(ENGINE, Path(args.engine).read_bytes(), 0o755)
+        if binary is not None:
+            atomic_write(ENGINE, binary, 0o755)
         if certificate is not None:
             atomic_write(CONFIG / "dns-ca.pem", certificate, 0o644)
         atomic_write(CONFIG / "settings.json", json.dumps(settings.encode(), indent=2) + "\n", 0o644)
@@ -352,20 +412,11 @@ def root_install(args):
     except KeyError:
         command("/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
                 "--shell", "/usr/sbin/nologin", RELAY_USER)
-    for unit in ("yapt-network.service", "yapt-relay.service", session.UNIT):
+    for unit, contents in units.items():
         target = Path("/etc/systemd/system") / unit
-        atomic_write(target, (Path(args.units) / unit).read_bytes(), 0o644)
+        atomic_write(target, contents, 0o644)
     atomic_write(ENTRY, f'#!/bin/sh\nexec /usr/bin/python3 -I {MAIN} _enter "$@"\n', 0o755)
-    rule = (
-        f'Defaults!{ENTRY} env_keep += "COLORTERM LC_*"\n'
-        f"{user.pw_name} ALL=(root) NOPASSWD: NOSETENV: {ENTRY} *\n"
-    )
-    sudoers = Path("/etc/sudoers.d/yapt")
-    with tempfile.NamedTemporaryFile(mode="w", dir="/etc/sudoers.d", prefix=".yapt-") as candidate:
-        candidate.write(rule)
-        candidate.flush()
-        command("/usr/sbin/visudo", "-cf", candidate.name, capture=True)
-        atomic_write(sudoers, rule, 0o440)
+    atomic_write(sudoers, rule, 0o440)
     if manual is not None:
         man_page = Path("/usr/local/share/man/man1/yapt.1")
         man_page.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -687,6 +738,7 @@ def main(argv):
     proxy.add_parser("status")
     proxy.add_parser("test").add_argument("endpoint", nargs="?")
     proxy.add_parser("set").add_argument("endpoint")
+    proxy.add_parser("recover").add_argument("endpoint")
     add = commands.add_parser("add")
     add.add_argument("name")
     add.add_argument("executable", nargs="?")

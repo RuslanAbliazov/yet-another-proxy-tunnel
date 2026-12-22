@@ -148,6 +148,19 @@ def exercise_shared(run, enable, fixture, v4, payload):
 
         session_pid = service_pid("yapt-session")
         relay_pid = service_pid("yapt-relay")
+        # Invalid upgrade inputs must not take down a working session.
+        for flags in (("--sing-box", "/usr/bin/false"), ("--dns-ca", "/dev/null")):
+            result = run(enable[0], "--proxy", proxy, *flags, check=False, capture_output=True)
+            assert result.returncode != 0 and settings.read_bytes() == original
+            assert service_pid("yapt-session") == session_pid and service_pid("yapt-relay") == relay_pid
+            assert invoke("ask", "pid") == first
+        run("sudo", "-n", "systemctl", "stop", "yapt-relay")
+        assert invoke("ask", "get", check=False) != 0
+        run("yapt", "proxy", "recover", proxy)
+        assert service_pid("yapt-session") == session_pid and invoke("ask", "pid") == first
+        assert invoke("ask", "get").encode() == payload
+        relay_pid = service_pid("yapt-relay")
+        print("Preflight and recovery passed: invalid binary and CA rejected, daemon retained.")
         with type(fixture)(fixture.tls) as other:
             address = f"{other.server_address[0]}:{other.server_address[1]}"
             other.offline.set()

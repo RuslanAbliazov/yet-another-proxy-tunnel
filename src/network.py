@@ -43,11 +43,15 @@ class Endpoint:
 
     @classmethod
     def parse(cls, value):
+        if not isinstance(value, str):
+            raise Error("Expected an IP address and port as text.")
         address, separator, port = value.rpartition(":")
         if address.startswith("[") and address.endswith("]"):
             address = address[1:-1]
         try:
             ip = ipaddress.ip_address(address)
+            if not port.isascii() or not port.isdecimal():
+                raise ValueError
             number = int(port)
             if not separator or not 1 <= number <= 65535 or ip.is_unspecified or ip.is_multicast or getattr(ip, "scope_id", None):
                 raise ValueError
@@ -78,12 +82,21 @@ class Settings:
 
     @classmethod
     def load(cls):
-        data = json.loads((CONFIG / "settings.json").read_text())
-        return cls(
-            Endpoint.parse(data["proxy"]),
-            Endpoint.parse(data["udp"]) if data.get("udp") else None,
-            Endpoint.parse(data["dns"]), data["dns_name"], data.get("dns_ca"),
-        )
+        path = CONFIG / "settings.json"
+        try:
+            data = json.loads(path.read_text())
+            name, ca = data["dns_name"], data.get("dns_ca")
+            if not isinstance(name, str) or not name or not name.isprintable() or any(c.isspace() for c in name):
+                raise ValueError("Invalid DNS server name")
+            if ca is not None and ca != str(CONFIG / "dns-ca.pem"):
+                raise ValueError("Invalid DNS certificate path")
+            return cls(
+                Endpoint.parse(data["proxy"]),
+                Endpoint.parse(data["udp"]) if data.get("udp") is not None else None,
+                Endpoint.parse(data["dns"]), name, ca,
+            )
+        except (ValueError, KeyError, TypeError, Error) as exc:
+            raise Error(f"Invalid proxy or DNS configuration in {path}. Check this file before continuing.") from exc
 
     def encode(self):
         return {

@@ -76,8 +76,9 @@ Change the upstream of an active tunnel using sudo. The program checks the
 candidate and configuration before stopping the relay. Applications survive
 the switch but network connections are interrupted.
 If activation fails, inspect proxy status and run
-.B ./enable.sh \-\-proxy IP:PORT
-with the intended address to restore service.
+.B yapt proxy recover IP:PORT
+with the intended address to restore a stopped relay on an active network.
+A fully disabled network still requires enable.sh.
 .TP
 .BI "add " name " [" executable ]
 Register a launcher in
