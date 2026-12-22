@@ -11,6 +11,18 @@ import yapt
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_only_default_diagnostics_query_global_launchers(self):
+        for name in ("", "team"):
+            with self.subTest(name=name), patch("diagnostics.profiles.current", diag.profiles.Profile(name)), \
+                    patch("diagnostics.run_check") as check, \
+                    patch("diagnostics.pwd.getpwuid", side_effect=OSError("end of preamble")):
+                with self.assertRaisesRegex(OSError, "end of preamble"):
+                    diag.deep_check(True, None)
+                if name:
+                    check.assert_not_called()
+                else:
+                    check.assert_called_once_with("registered launchers", "list")
+
     def test_default_command_does_not_enter_the_tunnel(self):
         with patch("yapt.check_status") as basic, patch("diagnostics.deep_check") as deep:
             yapt.main(["doctor"])

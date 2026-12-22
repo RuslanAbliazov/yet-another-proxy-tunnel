@@ -36,7 +36,10 @@ def run_check(label, *args):
 
 
 def deep_check(shared, resolve):
-    run_check("registered launchers", "list")
+    # Host launchers always select the default tunnel. A named profile
+    # has no registrations and must be tested through its own run command.
+    if not profiles.current.name:
+        run_check("registered launchers", "list")
     home = pwd.getpwuid(os.getuid()).pw_dir
     launch = ("run", "--", "/usr/bin/python3", "-I", str(Path(__file__).resolve()), *profiles.current.options)
     with tempfile.TemporaryDirectory(dir=home, prefix=".yapt-check-") as directory, ExitStack() as stack:
