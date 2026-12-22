@@ -47,3 +47,16 @@ class PreviewTests(unittest.TestCase):
             session.CONTROL.stat.return_value = Mock(st_uid=1000, st_mode=stat.S_IFSOCK)
             with self.assertRaisesRegex(network.Error, "unavailable"):
                 preview.identity()
+
+    def test_stale_socket_or_restarted_service_never_opens_a_listener(self):
+        real_close = preview.os.close
+        with patch("preview.identity", return_value=(1, 2, 3, 4)), patch("network.command") as command, \
+                patch("preview.os.pidfd_open", return_value=1234), patch("preview.exited", return_value=False), \
+                patch("preview.os.close", wraps=preview.os.close) as close, patch("preview.listen_until_exit") as bind:
+            close.side_effect = lambda fd: None if fd == 1234 else real_close(fd)
+            command.side_effect = [Mock(stdout="0"), Mock(stdout="42"), Mock(stdout="43")]
+            for message in ("No active", "changed"):
+                with self.assertRaisesRegex(network.Error, message):
+                    asyncio.run(preview.serve(8000, 0, 30))
+            close.assert_any_call(1234)
+            bind.assert_not_called()

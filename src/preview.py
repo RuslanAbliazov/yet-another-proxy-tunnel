@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import stat
@@ -68,17 +69,31 @@ async def copy_stream(reader, writer):
             writer.write_eof()
 
 
-async def serve_client(reader, writer, port, expected):
+def manager_pid():
+    from network import command, Error
+    import session
+    value = command("/usr/bin/systemctl", "show", "--property=MainPID", "--value", session.UNIT,
+                    capture=True, timeout=5).stdout.strip()
+    if not value.isdecimal() or int(value) < 2:
+        raise Error("No active shared session. Start the development server first.")
+    return int(value)
+
+
+def exited(handle):
+    return bool(select.select([handle], [], [], 0)[0])
+
+
+async def serve_client(reader, writer, port, expected, handle):
     from network import Error
     process = upload = None
     try:
-        if identity() != expected:
+        if exited(handle) or identity() != expected:
             return
         process = await asyncio.create_subprocess_exec(
             *arguments(port, expected[0]), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL)
         response = await asyncio.wait_for(process.stdout.readexactly(len(READY)), timeout=12)
-        if response != READY or identity() != expected:
+        if response != READY or exited(handle) or identity() != expected:
             return
         upload = asyncio.create_task(copy_stream(reader, process.stdin))
         await copy_stream(process.stdout, writer)
@@ -109,13 +124,27 @@ async def serve(port, listen, seconds):
     if not 1 <= seconds <= 3600:
         raise Error("Preview lifetime must be 1–3600 seconds.")
     expected = identity()
+    # A control socket on disk can outlive its owner after systemd sends
+    # SIGTERM. Pin the live service, even if it restarts under the same name.
+    pid = manager_pid()
+    handle = os.pidfd_open(pid)
+    try:
+        if exited(handle) or manager_pid() != pid or identity() != expected:
+            raise Error("Session changed during preview setup.")
+        await listen_until_exit(port, listen, seconds, expected, handle)
+    finally:
+        os.close(handle)
+
+
+async def listen_until_exit(port, listen, seconds, expected, handle):
+    from network import Error
     tasks = set()
 
     def accept(reader, writer):
-        if len(tasks) >= MAX_CLIENTS:
+        if stop.is_set() or len(tasks) >= MAX_CLIENTS or exited(handle):
             writer.close()
             return
-        task = asyncio.create_task(serve_client(reader, writer, port, expected))
+        task = asyncio.create_task(serve_client(reader, writer, port, expected, handle))
         tasks.add(task)
         task.add_done_callback(tasks.discard)
 
@@ -129,14 +158,15 @@ async def serve(port, listen, seconds):
         print(f"Other local users can access this port for up to {seconds} s. Press Ctrl+C to close.",
               file=sys.stderr, flush=True)
         print(f"{LOCAL}:{actual}", flush=True)
-        deadline = loop.time() + seconds
+        loop.add_reader(handle, stop.set)
         try:
-            while not stop.is_set() and (remaining := deadline - loop.time()) > 0:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(stop.wait(), min(remaining, 0.5))
-                if identity() != expected:
-                    raise Error("Shared session changed. Preview closed.")
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), seconds)
+            if exited(handle):
+                raise Error("Shared session stopped. Preview closed.")
         finally:
+            stop.set()
+            loop.remove_reader(handle)
             server.close()
             active = list(tasks)
             for task in active:
